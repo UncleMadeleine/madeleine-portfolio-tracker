@@ -1,15 +1,12 @@
 """「基本面分析」页面: 股票估值指标 (PE / PB / 股息率) + A+H 股票 AH 溢价.
 
-两个子视图用 `segmented_control` 懒加载, 不用 `st.tabs`: st.tabs 会把所有
-tab body 都渲染 (仅用 CSS 隐藏), 打开页面就会同时拉估值快照、A/H 历史与
-汇率。分段控件只实例化当前子视图, 未激活的控件不发请求。
-
 - 估值指标: 任意股票的最新 PE(TTM)/PB/股息率快照, A股/港股/美股最近财报
   的官方原文链接, 以及历史 PE/PB 曲线 (百度股市通)。数据口径见
   tracker.valuation / tracker.filings。
-- AH 溢价: 保留原有单只 A+H 股票能力。A 股收盘 ÷ (H 股收盘 × HKD→CNY
-  汇率) − 1, 以 A 股交易日为时间轴, H 股/汇率取当日或之前最近收盘。
-  曲线用与 K线页相同的 lightweight-charts 组件, 0% 处画同价参考线。
+- AH 溢价: 查询到 A+H 股票时, 在估值数据下方自动附加单只股票的溢价率:
+  A 股收盘 ÷ (H 股收盘 × HKD→CNY 汇率) − 1, 以 A 股交易日为时间轴,
+  H 股/汇率取当日或之前最近收盘。曲线用与 K线页相同的 lightweight-charts
+  组件, 0% 处画同价参考线。非 A/H 股票不显示该区块。
 """
 
 from __future__ import annotations
@@ -37,9 +34,6 @@ _LINE_CHART = st.components.v2.component(
 )
 
 _MONTHS = [3, 6, 12, 24, 36, 60]
-_VIEW_VALUATION = "估值指标"
-_VIEW_AH = "AH 溢价"
-_VIEW_KEY = "fundamentals_view"
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -102,18 +96,13 @@ def clear_ah_caches() -> None:
 
 
 def clear_valuation_caches() -> None:
-    """强制刷新估值指标: 清页面缓存、快照与财报链接的进程内缓存."""
+    """强制刷新估值数据: 清快照/历史/财报与 AH 溢价的进程内缓存."""
     cached_valuation.clear()
     cached_valuation_history.clear()
     cached_filings.clear()
+    cached_ah_premium.clear()
     valuation.clear_cache()
     filings.clear_cache()
-
-
-def _pair_label(pair: ah_premium.AHPair) -> str:
-    # 标签保持稳定 (不含实时溢价): 目录每小时刷新时溢价数值会变, 若进标签
-    # 会让当前选中项匹配不上而回落到默认股票对
-    return f"{pair.name} · {pair.a_symbol} / {pair.h_symbol}"
 
 
 def _fmt_snapshot_time(ts: float) -> str:
@@ -128,24 +117,13 @@ def _normalize_valuation_input(raw: str) -> str:
 
 
 def render_fundamentals_page() -> None:
-    """「基本面分析」页入口: 估值指标 / AH 溢价 二选一."""
+    """「基本面分析」页入口: 估值指标; A+H 股票下方自动附加 AH 溢价."""
     theme.page_header("基本面分析", eyebrow="FUNDAMENTALS")
     st.caption(
-        "估值指标: PE(TTM)、PB、股息率与历史 PE/PB 分位; "
-        "A+H 股票可在「AH 溢价」查看两地价差。"
+        "输入代码或名称搜索股票: PE(TTM)、PB、股息率、历史分位与最近财报; "
+        "查询到 A+H 股票时会自动在下方显示 AH 溢价。"
     )
-
-    st.session_state.setdefault(_VIEW_KEY, _VIEW_VALUATION)
-    view = st.segmented_control(
-        "基本面功能",
-        [_VIEW_VALUATION, _VIEW_AH],
-        key=_VIEW_KEY,
-        label_visibility="collapsed",
-    )
-    if view == _VIEW_AH:
-        _render_ah_premium()
-    else:
-        _render_valuation()
+    _render_valuation()
 
 
 # ---------- 估值指标子视图 ----------
@@ -397,6 +375,9 @@ def _render_valuation() -> None:
     st.divider()
     _render_valuation_history(symbol, months, force)
 
+    # A+H 股票: 在估值数据下方附加 AH 溢价 (非 A/H 标的不渲染)
+    _render_ah_block(symbol, months, force)
+
     with st.expander("指标口径与数据源"):
         st.markdown(
             "- **PE (TTM)**: 滚动市盈率 = 股价 ÷ 最近 12 个月每股收益。"
@@ -414,142 +395,73 @@ def _render_valuation() -> None:
             "按所选范围截断并缓存 6 小时。历史曲线目前提供 PE(TTM) 与 PB; "
             "股息率仅展示最新快照。\n"
             "- **A+H 股票**: 同一公司在 A 股与 H 股会因两地价差出现不同的 "
-            "PE/PB/股息率; 价差本身请切到「AH 溢价」。"
+            "PE/PB/股息率; 价差本身见下方自动附加的 AH 溢价区块。"
         )
 
 
-# ---------- AH 溢价子视图 (保留原有能力) ----------
+# ---------- AH 溢价 (A+H 股票在估值页下方自动附加) ----------
 
 
-def _render_ah_premium() -> None:
-    """单只 A+H 股票的 AH 溢价率曲线 (原有页面能力)."""
-    st.caption(
-        "单只 A+H 股票的 AH 溢价率曲线。"
-        "A 股与 H 股收盘价按历史汇率折算到同一币种后比较; 0% 虚线 = 两地同价。"
-    )
-
-    with st.spinner("加载 A+H 股票对目录..."):
+def _pair_for_symbol(symbol: str) -> ah_premium.AHPair | None:
+    """A/H 代码 → 股票对; 非 A/H 代码或不在目录中返回 None."""
+    if not symbol.endswith((".SS", ".SZ", ".BJ", ".HK")):
+        return None
+    try:
         pairs = cached_ah_pairs()
-    manual = st.toggle(
-        "手动输入代码",
-        value=False,
-        key="ah_manual",
-        help="目录里没有想要的股票对, 或想查任意 A 股/港股组合时打开",
-    )
+    except Exception:
+        return None
+    for pair in pairs:
+        if symbol in (pair.a_symbol, pair.h_symbol):
+            return pair
+    return None
 
-    selected = pairs[0] if pairs else None
-    if pairs:
-        labels = [_pair_label(p) for p in pairs]
-        default_idx = ah_premium.default_pair_index(pairs)
-        current = st.session_state.get("ah_pair")
-        if current in labels:
-            default_idx = labels.index(current)
-        chosen = st.selectbox(
-            "A+H 股票对",
-            labels,
-            index=default_idx,
-            key="ah_pair",
-            disabled=manual,
-        )
-        selected = pairs[labels.index(chosen)]
-    else:
-        st.warning("股票对目录不可用, 请在下方手动输入 A 股 / H 股代码。")
 
-    c_range, c_force = st.columns([1, 1.2], vertical_alignment="bottom")
-    months = c_range.selectbox(
-        "范围",
-        _MONTHS,
-        index=2,
-        format_func=lambda m: f"近 {m} 个月",
-        key="ah_months",
-    )
-    force = c_force.button(
-        ":material/refresh: 强制刷新",
-        key="ah_force",
-        help="忽略页面缓存、K线磁盘缓存与汇率缓存, 立即重新取数",
-    )
-    if force:
-        clear_ah_caches()
-
-    # 手动模式: 两个输入框都填了才覆盖下拉选择; 留空则回退到选中的股票对
-    a_raw = selected.a_symbol if selected else "601398.SS"
-    h_raw = selected.h_symbol if selected else "1398.HK"
-    if manual:
-        def _pick_ah_symbol(code: str) -> None:
-            # 选中 H 股填 H 输入框, 其余填 A 股输入框
-            if code.upper().endswith(".HK"):
-                st.session_state["ah_h_code"] = code
-            else:
-                st.session_state["ah_a_code"] = code
-
-        render_symbol_search(
-            prefix="ah",
-            on_pick=_pick_ah_symbol,
-            domains=("cn", "global"),
-            query_label="搜索 A 股 / 港股 (选中填入对应输入框)",
-        )
-        c_a, c_h = st.columns(2)
-        a_raw = c_a.text_input(
-            "A 股代码",
-            value=a_raw,
-            key="ah_a_code",
-            placeholder="如 601398.SS / 600036.SS",
-        )
-        h_raw = c_h.text_input(
-            "H 股代码",
-            value=h_raw,
-            key="ah_h_code",
-            placeholder="如 1398.HK / 3968.HK",
-        )
-
-    try:
-        a_symbol = ah_premium.normalize_a_symbol(a_raw)
-        h_symbol = ah_premium.normalize_h_symbol(h_raw)
-    except ValueError as e:
-        st.error(str(e))
+def _render_ah_block(symbol: str, months: int, force: bool) -> None:
+    """A+H 股票在估值页下方自动附加 AH 溢价 (非 A/H 标的不显示)."""
+    with st.spinner("检查 A+H 股票对..."):
+        pair = _pair_for_symbol(symbol)
+    if pair is None:
         return
-
-    pair_name = (
-        selected.name
-        if selected and (a_symbol, h_symbol) == (selected.a_symbol, selected.h_symbol)
-        else f"{a_symbol} / {h_symbol}"
+    st.divider()
+    st.subheader(f"AH 溢价 · {pair.name}")
+    st.caption(
+        f"{pair.a_symbol} / {pair.h_symbol} · "
+        "溢价率 = A 股收盘 ÷ (H 股收盘 × 汇率) − 1; 正值 = A 股溢价"
     )
-
     try:
-        with st.spinner(f"拉取 {a_symbol} / {h_symbol} 近 {months} 个月行情..."):
+        with st.spinner(
+            f"拉取 {pair.a_symbol} / {pair.h_symbol} 近 {months} 个月 AH 溢价..."
+        ):
             series, meta = cached_ah_premium(
-                a_symbol,
-                h_symbol,
+                pair.a_symbol,
+                pair.h_symbol,
                 months,
                 refresh=force,
             )
-    except Exception as e:  # noqa: BLE001 - 单个股票对失败只提示, 页面可继续换代码
-        st.warning(f"{a_symbol} / {h_symbol}: {e}")
+    except Exception as e:  # noqa: BLE001 - 溢价失败不影响估值主体
+        st.caption(f"AH 溢价数据暂不可用 ({e})")
         return
-
     if not isinstance(series, pd.DataFrame) or series.empty:
-        st.warning(f"{a_symbol} / {h_symbol}: 无有效 AH 溢价数据。")
+        st.caption("AH 溢价暂无有效数据。")
         return
 
     payload = charting.line_payload(
         series,
         value_col="premium_pct",
-        title=f"{pair_name} · AH 溢价率 · 近 {months} 个月",
+        title=f"{pair.name} · AH 溢价率 · 近 {months} 个月",
         series_name="AH 溢价率",
         precision=2,
         reference=0.0,
         reference_label="0% 同价",
         unit="%",
         green_up=settings.green_up(),
-        height=520,
-        # 曲线页默认展示所选范围的全貌 (K线页默认只露最近 140 根, 两者语义不同)
+        height=380,
         init_bars=max(1, len(series)),
-        query_id=f"{a_symbol}|{h_symbol}|{months}",
+        query_id=f"ah:{pair.a_symbol}|{pair.h_symbol}|{months}",
     )
-    _LINE_CHART(key="ah_premium_chart", data=payload, height=520)
+    _LINE_CHART(key="valuation_ah_chart", data=payload, height=380)
 
     summary = ah_premium.summarize_premium(series)
-    # 与 K线页一致: 横向容器在窄屏自动排成 2×2, 而不是 4 张全宽卡片
     with st.container(horizontal=True):
         st.metric(
             "最新溢价率",
@@ -576,11 +488,10 @@ def _render_ah_premium() -> None:
         f"区间 {summary['first_date']} ~ {summary['last_date']} "
         f"({summary['bars']} 个 A 股交易日)，当前溢价处于区间 "
         f"{summary['percentile']:.0f}% 分位。"
-        "溢价率 = A 股收盘 ÷ (H 股收盘 × 汇率) − 1；正值 = A 股溢价。"
         "A/H 均优先 akshare 前复权口径，H 股休市日取最近一个收盘价。"
     )
 
-    with st.expander("查看明细数据 (最近 60 个交易日)"):
+    with st.expander("查看 AH 明细数据 (最近 60 个交易日)"):
         detail = series.tail(60).copy()
         detail["date"] = pd.to_datetime(detail["date"]).dt.strftime("%Y-%m-%d")
         detail = detail.rename(

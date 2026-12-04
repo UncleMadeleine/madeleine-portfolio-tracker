@@ -32,7 +32,7 @@ Madeleine Portfolio Tracker 是一款**本地优先**的投资组合追踪工具
 - **首屏性能** — 组合与日历均采用 stale-while-revalidate：先渲染 30 分钟 / 7 天内的旧缓存秒开，后台静默重取；仅在完全无缓存时阻塞取数（组合/日历均显示实时进度条）；行情/汇率/日历均有进程级保温线程周期刷新磁盘缓存，且保温服务已抽成无 Streamlit 依赖的 `tracker/services/warm.py`，CLI 可用 `tracker warm` 一次性预热或 `--interval` 常驻保温
 - **历史净值曲线** — 每日组合快照落独立 SQLite（`nav_history.db`，与行情缓存分离），组合页画总市值 + 成本走势；支持 `nav --save` 手动存档、组合页每次渲染自动 upsert、`nav --backfill` 按当前持仓 × 历史收盘价回填近似历史（含历史汇率折算）
 - **链上钱包净值曲线** — `wallet-nav` / 「钱包净值」页按**链上转账记录回放历史余额**（不是「当前余额 × 历史价」），再按历史币价与历史汇率折算成每日净值；Ethereum / Avalanche / TRON / Solana 零 API Key，Polygon / Arbitrum / BSC 可配 Etherscan V2 key 或自定义浏览器
-- **基本面分析** — 估值指标子视图：任意 A股/港股/美股的最新 PE(TTM)、PB、股息率、5 年平均股息率，最近财报官方原文链接（已接入 A股/北交所 巨潮资讯 / 港股 HKEXnews / 美股 SEC EDGAR / 澳股 ASX / 英股 Companies House / 日股 TDnet / 韩股 DART；德/加/新/巴等市场会明确提示未接入及原因），以及历史 PE/PB 曲线与自身历史分位（百度股市通）；AH 溢价子视图保留单只 A+H 股票的溢价率曲线：A 股收盘 ÷ (H 股收盘 × 历史汇率) − 1，支持任意 A+H 股票对 / 范围切换，0% 同价参考线 + 区间高低点/均值/分位摘要（独立页面 `/fundamentals`）；同一能力提供 `fundamentals` 子命令（快照 / 历史 PE·PB / 财报链接，全部 `--json`），估值与财报快照落盘 6h（进程重启不重复回源）；A股/港股 yfinance 失败时用东财实时行情兜底（现价/PB/市值 + 动态 PE），其它市场在配置了 EODHD 时用 EODHD 基本面兜底；行情缓存中的东财动态 PE 会作为独立字段 `PE(动态)` 展示，不与 PE(TTM) 混用
+- **基本面分析** — 任意 A股/港股/美股的最新 PE(TTM)、PB、股息率、5 年平均股息率，最近财报官方原文链接（已接入 A股/北交所 巨潮资讯 / 港股 HKEXnews / 美股 SEC EDGAR / 澳股 ASX / 英股 Companies House / 日股 TDnet / 韩股 DART；德/加/新/巴等市场会明确提示未接入及原因），以及历史 PE/PB 曲线与自身历史分位（百度股市通）；查询到 A+H 股票时，在估值数据下方自动附加 AH 溢价：A 股收盘 ÷ (H 股收盘 × 历史汇率) − 1，0% 同价参考线 + 区间高低点/均值/分位摘要（不再单独占用子页面）；支持按代码或名称搜索标的；同一能力提供 `fundamentals` 子命令（快照 / 历史 PE·PB / 财报链接，全部 `--json`），估值与财报快照落盘 6h（进程重启不重复回源）；A股/港股 yfinance 失败时用东财实时行情兜底（现价/PB/市值 + 动态 PE），其它市场在配置了 EODHD 时用 EODHD 基本面兜底；行情缓存中的东财动态 PE 会作为独立字段 `PE(动态)` 展示，不与 PE(TTM) 混用
 - **数据健康观测** — provider 热路径记录每次真实回源的来源/成功失败/耗时（缓存命中不计）到 `health_events`；`tracker doctor` 与「数据健康」页聚合成功率、p50/p95、最近失败，并从持仓/自选视角列出**行情缺失/过期、持仓无 K线、汇率缺失**等「页面还能开但数字可能已经不准」的缺口；同时只读检查**基本面缓存覆盖**（估值快照 / 财报链接的新鲜、过期、未取，持仓缺口单列）；`doctor --probe` 可主动打一次真实行情/汇率；总体异常时退出码 1，可接告警脚本。事件保留 7 天 / 最多 2 万条，`cache clear` 不会误删排障线索
 - **线上契约测试** — `tests/test_provider_contract_live.py`（`@pytest.mark.network`，默认不跑）真实调用各域代表代码，断言价格为有限正数、币种规范、历史日期升序/收盘为正、汇率为正；离线侧另有源链归名与坏数据拒绝测试，数据源改字段时能第一时间红
 - **Streamlit 可视化页面** — 组合明细 / 资产配置 / 自选提醒 / K线查询（含比值K线、多股走势对比）/ 指数K线 / 基本面分析 / 日历 / 钱包净值 / 数据健康 / 设置
@@ -91,9 +91,9 @@ tracker-ui                        # pip 安装后 (等价, 参数透传给 strea
 - **组合** (`/`) — 持仓编辑、明细表、资产配置（按市场 / 按币种 / 按代码三张饼图，按代码为市值 Top 20 + 其他 + 持仓市值 Top 15 柱图）、净值走势、自选提醒
 - **K线** (`/kline`) — 任意代码 K 线查询（支持按代码或名称模糊搜索）+ 多股走势对比 + 加密货币对比（K线页子功能）
 - **指数K线** (`/index`) — 宏观/风险指数查询（IX.<KEY> 分组下拉，分组随目录维护；CLI `index-kline --list` 可查全部已收录指数）；金银比 `IX.GOLDSILVER` / 金油比 `IX.GOLDOIL` 是可直接选择的派生指数（两条腿相除，无原生开高低），也可作为叠加曲线画在其它指数K线上，使用左侧独立价轴；IG/BBB/HY/CCC OAS 信用利差可作为「叠加指标」（FRED 日频、单位百分点，CDS 的免费代理），同样使用左侧独立价轴
-- **基本面** (`/fundamentals`) — 顶部切换「估值指标 / AH 溢价」：
-  - **估值指标** — 任意 A股/港股/美股代码，最新 PE(TTM)、PB、股息率、5 年平均股息率（Yahoo Finance，6h 缓存）；最近财报官方原文链接（A股/北交所 巨潮资讯、港股 HKEXnews、美股 SEC EDGAR、澳股 ASX、英股 Companies House、日股 TDnet、韩股 DART，6h 缓存；其它市场明确显示未接入原因）；历史 PE/PB 曲线按近 3/6/12/24/36/60 个月展示，并给出区间均值/高低点/分位（百度股市通，6h 缓存）
-  - **AH 溢价** — 可选 A+H 股票对（东财目录，失败退回内置常见股票对，也可手动输入代码），按近 3/6/12/24/36/60 个月展示 A 股收盘 ÷ (H 股收盘 × 历史汇率) − 1，0% 为两地同价
+- **基本面** (`/fundamentals`) — 搜索代码或名称后查看单只股票：
+  - 最新 PE(TTM)、PB、股息率、5 年平均股息率（Yahoo Finance，6h 缓存）；最近财报官方原文链接（A股/北交所 巨潮资讯、港股 HKEXnews、美股 SEC EDGAR、澳股 ASX、英股 Companies House、日股 TDnet、韩股 DART，6h 缓存；其它市场明确显示未接入原因）；历史 PE/PB 曲线按近 3/6/12/24/36/60 个月展示，并给出区间均值/高低点/分位（百度股市通，6h 缓存）
+  - 查询到 A+H 股票时，在估值数据下方自动显示 AH 溢价：A 股收盘 ÷ (H 股收盘 × 历史汇率) − 1，0% 为两地同价；溢价曲线与区间高低点/均值/分位随估值页范围切换
   - 与页面同源的 CLI：`tracker fundamentals <代码> [--history pe|pb] [--filings] [--json]`；估值快照与财报链接均落 SQLite `json_cache`（6h），进程重启后首屏/CLI 不再重复回源
 - **日历** (`/calendar`) — 持仓/自选的财报、预约披露、除权除息/派息事件月历（窗口与范围可切），可一键导出 `.ics` 导入本地日历
 - **钱包净值** (`/wallet`) — 只读查询单个链上地址：按窗口内转账/交易回放每日余额，再按历史币价与历史汇率折算成净值曲线
@@ -327,7 +327,7 @@ K线页支持两种输入方式：
 - **日K / 周K / 月K** 一键切换（周K 按 W-FRI 对齐）
 - 数据经过**清洗校验**（去重/排序，丢弃 high<low 等自相矛盾的脏行），英股便士自动换算
 - **双层缓存**：SQLite 磁盘缓存 30 分钟（`cache info` 可查看），页面另有内存缓存；CLI `--refresh` 强制刷新
-- **强制刷新**：页面「强制刷新」按钮 / CLI `--refresh`（`quote`/`kline`/`compare`/`calendar`）会清对应页面缓存、跳过对应磁盘缓存（行情/K线/日历/市值），并穿透基本面/汇率历史等负缓存；显式指定 `--akshare`/`--ibkr`/`--longport`/`--crypto-source` 时也会清掉进程内负缓存，立即用新源重试；基本面页的估值快照/历史 PE/PB 与 AH 溢价也有独立刷新按钮；单只查询页只失效当前代码的页面缓存，不影响其它代码。数据源偶发失败后可立即重试，不必等缓存或 6h 负缓存过期
+- **强制刷新**：页面「强制刷新」按钮 / CLI `--refresh`（`quote`/`kline`/`compare`/`calendar`）会清对应页面缓存、跳过对应磁盘缓存（行情/K线/日历/市值），并穿透基本面/汇率历史等负缓存；显式指定 `--akshare`/`--ibkr`/`--longport`/`--crypto-source` 时也会清掉进程内负缓存，立即用新源重试；基本面页的估值快照/历史 PE/PB 与内联 AH 溢价随「强制刷新」一起更新；单只查询页只失效当前代码的页面缓存，不影响其它代码。数据源偶发失败后可立即重试，不必等缓存或 6h 负缓存过期
 
 CLI 导出的独立 HTML 用 **plotly**：
 
@@ -465,7 +465,7 @@ tracker/ui/           Streamlit 页面包（streamlit run tracker/ui/app.py / �
 ├── kline_page.py       「K线」页面（搜索框 + lightweight-charts 组件 + 上市以来全量滑动 + 多股走势对比 + 加密货币对比）
 ├── kline_state.py      K线页会话状态与取数缓存（快捷/最近代码 / st.cache_data / 市值对比缓存）
 ├── index_page.py       「指数K线」页面（IX.<KEY> 分组下拉, 独立于股票 K线页）
-├── fundamentals_page.py 「基本面」页面（估值指标 PE/PB/股息率 + 最近财报链接 + 历史 PE/PB 分位; AH 溢价曲线: A+H 股票对 / 范围切换, 明细表）
+├── fundamentals_page.py 「基本面」页面（名称/代码搜索 + 估值指标 PE/PB/股息率 + 最近财报链接 + 历史 PE/PB 分位; A+H 股票自动附加 AH 溢价曲线与明细）
 ├── import_page.py      「导入」页面（IBKR 账户 / 长桥账户 / 链上钱包 / 券商文件, 追加合并或覆盖）
 ├── wallet_page.py      「钱包净值」页面（链上转账回放历史余额 + 历史币价/汇率折算曲线）
 ├── health_page.py      「数据健康」页面（来源成功率/耗时/最近失败 + 缓存覆盖/缺口 + 完整性 + 主动探测）
@@ -535,7 +535,7 @@ tracker/
 ├── charting_core.py    OHLC 清洗 / 均线 / 技术指标 / 重采样 / 摘要（无 plotly）
 ├── charting_plotly.py  plotly 蜡烛图与 CLI HTML 导出（plotly 惰性导入）
 ├── charting_payload.py lightweight-charts 页面 payload（K线/对比/比例线/比值K线/加密货币）
-├── ah_premium.py       AH 溢价率（A+H 股票对目录 / A/H+历史汇率对齐 / 溢价曲线与摘要, 基本面页 AH 子视图）
+├── ah_premium.py       AH 溢价率（A+H 股票对目录 / A/H+历史汇率对齐 / 溢价曲线与摘要, 基本面页 A+H 股票自动附加）
 ├── valuation.py        估值指标（PE/PB/股息率快照 + A股/港股/美股历史 PE/PB 曲线, 6h 内存+磁盘缓存; A/H 失败时东财实时兜底, 其它市场 EODHD 兜底）
 ├── filings.py          最新财报链接门面（缓存 + 市场分发）
 ├── filings_parse.py    Filing 数据模型 / 日期清洗 / 去重规则
@@ -1012,7 +1012,7 @@ A **local-first** portfolio tracker supporting **A-shares / B-shares / Beijing S
 - **K-line charts** — daily/weekly/monthly, MA overlays, volume, MACD/RSI/KDJ/Bollinger; slide mode loads full listing history by default; **ratio K-line** (symbol ÷ denominator as OHLC candles, optional history-FX adjustment)
 - **Macro/risk index K-lines** — dedicated `IX.<KEY>` symbol space (USD index, VIX, CSI 300, commodity main-continuous futures — gold, silver, eggs, soybean meal, soybeans, hogs, lithium carbonate — COMEX gold/silver and WTI/Brent crude, derived gold/silver `IX.GOLDSILVER` and gold/oil `IX.GOLDOIL` indices (two-leg ratio, point-only), uranium spot/long-term (Cameco monthly), cement indices, ...), separate page & `index-kline` subcommand, dedicated provider source chain; the ratio indices can be queried directly or overlaid on another index on a separate left price axis
 - **Multi-symbol comparison** — same-coordinate overlay normalized to 100, optional ratio line with history-FX adjustment; plus a crypto-only sub-tab on the K-line page (independent per-coin candle panes, raw prices, shared time axis)
-- **Fundamentals** — valuation sub-view for any A-share/HK/US stock: latest PE(TTM), PB, dividend yield and 5-year average yield, plus historical PE/PB curves and percentile (Baidu via akshare); the AH-premium sub-view retains the original A+H curve: A-share close ÷ (H-share close × historical HKD/CNY FX) − 1, selectable pair/range, 0% parity reference line, range high/low/mean/percentile summary (dedicated `/fundamentals` page)
+- **Fundamentals** — search any A-share/HK/US stock by code or name: latest PE(TTM), PB, dividend yield and 5-year average yield, plus historical PE/PB curves and percentile (Baidu via akshare); when the stock is an A+H dual listing, an AH-premium block is appended automatically: A-share close ÷ (H-share close × historical FX) − 1, 0% parity reference line, range high/low/mean/percentile summary (same `/fundamentals` page)
 - **Financial calendar** — earnings, scheduled disclosures, ex-dividend/record dates for holdings & watchlist over the current and next months (yfinance per-symbol + akshare bulk, optional LongPort fallback), dedicated page & `calendar` subcommand; export to iCalendar (`.ics`) for Apple Calendar / Google Calendar / Outlook; only probabilistically relevant A-share report periods/boards are fetched, requests run concurrently, and a process-level warmer (also exposed as `tracker warm`) keeps the disk cache fresh for the default scope
 - **Historical NAV** — daily portfolio snapshots in an isolated SQLite DB (`nav_history.db`, separate from the quote cache), NAV + cost chart on the portfolio page, `nav --save` / auto-upsert on every successful portfolio render (same-day overwrite, corrected by background refreshes), and `nav --backfill` (current holdings × historical closes, historical FX converted; approximate, no historical position changes)
 - **Unified import pipeline** — IBKR account / LongPort account / on-chain wallet (5 EVM chains + TRON + Solana) / A-share broker CSV-Excel file, each with append-merge or overwrite mode; same logic drives the Streamlit「导入」page

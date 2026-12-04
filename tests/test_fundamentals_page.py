@@ -1,4 +1,4 @@
-"""「基本面分析」页 (AppTest, 不联网): AH 溢价曲线与估值指标子视图."""
+"""「基本面分析」页 (AppTest, 不联网): 估值指标与 A+H 股票内联 AH 溢价."""
 
 from __future__ import annotations
 
@@ -106,46 +106,68 @@ def kv_pairs(monkeypatch):
     return pairs
 
 
-def _rendered(monkeypatch, kv_pairs, view="AH 溢价"):
-    captured = {}
+def _rendered(monkeypatch, kv_pairs):
+    captured = {"payloads": []}
 
     def fake_chart(**kw):
-        captured["data"] = kw.get("data")
+        captured["payloads"].append(kw.get("data"))
         return None
 
     monkeypatch.setattr(fundamentals_page, "_LINE_CHART", fake_chart)
     at = AppTest.from_string(_SCRIPT, default_timeout=30).run()
     assert not at.exception, at.exception
-    if view == "AH 溢价":
-        at.segmented_control(key="fundamentals_view").set_value("AH 溢价").run()
-        assert not at.exception, at.exception
     return at, captured
 
 
-def test_renders_premium_curve(monkeypatch, kv_pairs):
+def _payload(captured, needle):
+    for payload in captured["payloads"]:
+        if needle in str(payload.get("title", "")):
+            return payload
+    raise AssertionError(f"no payload containing {needle!r}")
+
+
+def test_ah_stock_shows_inline_premium(monkeypatch, kv_pairs):
+    """A+H 股票: 估值页下方自动附加 AH 溢价, 不需要单独子页面."""
     at, captured = _rendered(monkeypatch, kv_pairs)
-    assert len(at.metric) == 4
-    assert any("AH 溢价率" in str(m.value) for m in at.markdown) or any(
-        "AH 溢价率" in c.value for c in at.caption
-    )
-    payload = captured["data"]
+    assert any(m.label == "最新溢价率" for m in at.metric)
+    payload = _payload(captured, "AH 溢价率")
     assert payload["mode"] == "compare"
     assert payload["reference"] == 0.0
     assert payload["referenceLabel"] == "0% 同价"
     assert payload["unit"] == "%"
     assert payload["lines"][0]["name"] == "AH 溢价率"
     assert payload["lines"][0]["data"]
-    assert at.selectbox(key="ah_months").value == 12
 
 
-def test_switch_pair_and_range_refetch(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs)
-    at.selectbox(key="ah_pair").select(at.selectbox(key="ah_pair").options[1]).run()
+def test_h_share_symbol_shows_same_premium_block(monkeypatch, kv_pairs):
+    at, captured = _rendered(monkeypatch, kv_pairs)
+    captured["payloads"].clear()
+    at.text_input(key="valuation_symbol").set_value("1398.HK").run()
     assert not at.exception
-    assert len(at.metric) == 4
-    at.selectbox(key="ah_months").set_value(6).run()
+    assert any(m.label == "最新溢价率" for m in at.metric)
+    payload = _payload(captured, "AH 溢价率")
+    assert payload["lines"][0]["name"] == "AH 溢价率"
+
+
+def test_non_ah_stock_has_no_premium_block(monkeypatch, kv_pairs):
+    at, captured = _rendered(monkeypatch, kv_pairs)
+    captured["payloads"].clear()
+    at.text_input(key="valuation_symbol").set_value("AAPL").run()
     assert not at.exception
-    assert len(at.metric) == 4
+    assert not any(m.label == "最新溢价率" for m in at.metric)
+    assert all(
+        "AH 溢价率" not in str(p.get("title", ""))
+        for p in captured["payloads"]
+    )
+
+
+def test_valuation_range_change_updates_ah_window(monkeypatch, kv_pairs):
+    at, captured = _rendered(monkeypatch, kv_pairs)
+    captured["payloads"].clear()
+    at.selectbox(key="valuation_months").set_value(6).run()
+    assert not at.exception
+    payload = _payload(captured, "AH 溢价率")
+    assert "近 6 个月" in payload["title"]
 
 
 def test_force_refresh_bypasses_caches(monkeypatch, kv_pairs):
@@ -157,48 +179,29 @@ def test_force_refresh_bypasses_caches(monkeypatch, kv_pairs):
         return _fake_ohlc(symbol, months, prefer_akshare, refresh=refresh, **kw)
 
     monkeypatch.setattr(prices, "get_ohlc", spy_ohlc)
+    monkeypatch.setattr(fundamentals_page, "clear_valuation_caches", lambda: None)
     fundamentals_page.cached_ah_premium.clear()
-    at.button(key="ah_force").click().run()
+    at.button(key="valuation_force").click().run()
     assert not at.exception
     assert calls and all(c is True for c in calls), calls
 
 
-def test_manual_code_entry(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs)
-    at.toggle(key="ah_manual").set_value(True).run()
-    assert not at.exception
-    assert any(t.key == "ah_a_code" for t in at.text_input)
-    at.text_input(key="ah_a_code").set_value("600036.SS").run()
-    at.text_input(key="ah_h_code").set_value("3968.HK").run()
-    assert not at.exception
-    assert len(at.metric) == 4
-
-
-def test_invalid_manual_code_shows_error(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs)
-    at.toggle(key="ah_manual").set_value(True).run()
-    at.text_input(key="ah_a_code").set_value("not-a-code").run()
-    assert not at.exception
-    assert at.error
-    assert "无法识别" in at.error[0].value
-
-
 def test_valuation_view_renders_pe_pb_dividend(monkeypatch, kv_pairs):
-    at, captured = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, captured = _rendered(monkeypatch, kv_pairs)
     assert not at.exception
     labels = [m.label for m in at.metric]
     assert "PE (TTM)" in labels
     assert "PB" in labels
     assert "股息率" in labels
     assert "5 年平均股息率" in labels
-    payload = captured["data"]
+    payload = _payload(captured, "市盈率 (TTM)")
     assert payload["lines"][0]["name"] == "市盈率 (TTM)"
     assert payload["unit"] == "x"
     assert payload["lines"][0]["data"]
 
 
 def test_valuation_view_has_symbol_search(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     assert any(t.key == "valuation_search_query" for t in at.text_input)
 
 
@@ -226,7 +229,7 @@ def test_valuation_search_pick_fills_code(monkeypatch, kv_pairs):
             }
         ],
     )
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     at.text_input(key="valuation_search_query").set_value("AAPL").run()
     assert not at.exception
     at.selectbox(key="valuation_search_select_global").select(
@@ -236,38 +239,16 @@ def test_valuation_search_pick_fills_code(monkeypatch, kv_pairs):
     assert at.text_input(key="valuation_symbol").value == "AAPL"
 
 
-def test_ah_manual_search_pick_fills_h_code(monkeypatch, kv_pairs):
-    _patch_provider_search(
-        monkeypatch,
-        [
-            {
-                "code": "0700.HK",
-                "name": "腾讯控股",
-                "market": "港股",
-                "type": "global",
-            }
-        ],
-    )
-    at, _ = _rendered(monkeypatch, kv_pairs)
-    at.toggle(key="ah_manual").set_value(True).run()
-    at.text_input(key="ah_search_query").set_value("0700").run()
-    assert not at.exception
-    at.selectbox(key="ah_search_select_global").select(
-        "0700.HK · 腾讯控股"
-    ).run()
-    assert not at.exception
-    assert at.text_input(key="ah_h_code").value == "0700.HK"
-
-
 def test_valuation_view_switches_history_metric(monkeypatch, kv_pairs):
-    at, captured = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, captured = _rendered(monkeypatch, kv_pairs)
     at.segmented_control(key="valuation_metric").set_value("市净率").run()
     assert not at.exception
-    assert captured["data"]["lines"][0]["name"] == "市净率"
+    payload = _payload(captured, "市净率")
+    assert payload["lines"][0]["name"] == "市净率"
 
 
 def test_valuation_view_renders_latest_filings(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     assert not at.exception
     body = "\n".join(str(m.value) for m in at.markdown)
     assert "最新财报" in body
@@ -277,7 +258,7 @@ def test_valuation_view_renders_latest_filings(monkeypatch, kv_pairs):
 
 
 def test_unsupported_market_shows_filings_reason(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     at.text_input(key="valuation_symbol").set_value("SAP.DE").run()
     assert not at.exception
     body = "\n".join(str(c.value) for c in at.caption)
@@ -286,7 +267,7 @@ def test_unsupported_market_shows_filings_reason(monkeypatch, kv_pairs):
 
 
 def test_valuation_invalid_code_shows_error(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     at.text_input(key="valuation_symbol").set_value("not-a-code").run()
     assert not at.exception
     assert at.error
@@ -294,7 +275,7 @@ def test_valuation_invalid_code_shows_error(monkeypatch, kv_pairs):
 
 
 def test_valuation_force_refresh_propagates(monkeypatch, kv_pairs):
-    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at, _ = _rendered(monkeypatch, kv_pairs)
     calls = []
 
     def spy_snapshot(symbol, refresh=False):

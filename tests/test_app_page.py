@@ -126,7 +126,8 @@ def test_portfolio_page_renders(app_boot):
     data_editor 不执行, 非法的 printf 格式被掩盖。
     """
     assert any("组合总览" in m.value for m in app_boot.markdown)
-    assert any("AAPL" in str(m.value) for m in app_boot.markdown)
+    # 阈值告警摘要 (不再把所有触发代码铺进 markdown, 明细在折叠表/弹层里)
+    assert any("只自选触及价格阈值" in str(m.value) for m in app_boot.markdown)
     # 总市值 = 2 股 × 150 USD × 7.1 = 2130 CNY (KPI 走非空视图; st.metric
     # 在 AppTest 里是 metric 元素而非 markdown)
     assert any("2,130" in str(m.value) for m in app_boot.metric)

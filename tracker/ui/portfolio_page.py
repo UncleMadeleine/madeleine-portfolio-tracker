@@ -63,7 +63,6 @@ from .portfolio_format import (
     _norm_sym,
     _pnl_color,
     _selected_symbols,
-    _status_md_tag,
     _symbol_pie,
     fmt,
 )
@@ -83,6 +82,60 @@ WATCHLIST_PATH = storage.WATCHLIST_PATH
 
 # 「按代码」饼图只展示市值前 N 大的代码, 其余合并为「其他」切片
 # 饼图内标注占比的阈值: 低于该占比的切片太窄, 标签会互相压字 (改看图例/hover)
+
+
+def _trigger_summary(trig: pd.DataFrame) -> str:
+    """阈值触发摘要: ``跌破下限 I 35 · 跌破下限 II 13`` (一行, 不展开明细)."""
+    counts = trig["status"].value_counts()
+    return " · ".join(f"{status} {n}" for status, n in counts.items())
+
+
+def _trigger_rows(trig: pd.DataFrame) -> pd.DataFrame:
+    """触发项 → 紧凑表格行 (代码/名称/状态/基准/备注)."""
+    rows = []
+    for _, r in trig.iterrows():
+        metric = r.get("metric") or "price"
+        bv = r.get("base_value")
+        if metric == "pb" and bv is not None and pd.notna(bv):
+            base_txt = f"PB {bv:.2f}"
+        elif metric == "mcap" and bv is not None and pd.notna(bv):
+            base_txt = (
+                f"市值 {bv:,.0f} {r['currency']}"
+                if abs(bv) < 1e12
+                else f"市值 {bv / 1e12:,.2f}万亿 {r['currency']}"
+            )
+        else:
+            base_txt = f"现价 {r['price']:,.2f} {r['currency']}"
+        rows.append(
+            {
+                "代码": r["symbol"],
+                "名称": r.get("name") or "",
+                "状态": r["status"],
+                "基准": base_txt,
+                "备注": r.get("note") or "",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _render_trigger_table(trig: pd.DataFrame) -> None:
+    """触发明细表: 定高滚动, 避免几十条阈值把页面/弹层撑成几页."""
+    if trig.empty:
+        return
+    data = _trigger_rows(trig)
+    st.dataframe(
+        data,
+        hide_index=True,
+        width="stretch",
+        height=min(38 + 35 * len(data), 300),
+        column_config={
+            "代码": st.column_config.TextColumn("代码", width="small"),
+            "名称": st.column_config.TextColumn("名称", width="small"),
+            "状态": st.column_config.TextColumn("状态", width="medium"),
+            "基准": st.column_config.TextColumn("基准", width="small"),
+            "备注": st.column_config.TextColumn("备注", width="medium"),
+        },
+    )
 
 
 def _post_import() -> None:
@@ -526,21 +579,14 @@ def render_portfolio_page() -> None:
         with st.container(border=True):
             top, more = st.columns([5, 1], vertical_alignment="center")
             scope_tag = "" if scope == "全部" else f" ({scope})"
-            up_tag, down_tag = S.up_down_tags()
+            # 主行只放计数摘要; 几十个代码全部铺开会占好几页, 明细收进弹层
             top.markdown(
-                f":material/notifications_active: **{len(trig_all)} 只自选触及价格阈值**{scope_tag} · "
-                + " · ".join(
-                    f"**:{_status_md_tag(r['status'], up_tag, down_tag)}[{r['symbol']}]** {r['status'].split(' ', 1)[1]}"
-                    for _, r in trig_all.iterrows()
-                )
+                f":material/notifications_active: "
+                f"**{len(trig_all)} 只自选触及价格阈值**{scope_tag} · "
+                + _trigger_summary(trig_all)
             )
             with more.popover("详情", icon=":material/expand_more:", width="stretch"):
-                for _, r in trig_all.iterrows():
-                    st.markdown(
-                        f"**{r['symbol']}** {r['status']}  \n"
-                        f"现价 {r['price']:,.2f} {r['currency']}"
-                        + (f" · {r['note']}" if r["note"] else "")
-                    )
+                _render_trigger_table(trig_all)
 
     if errors or issues:
         # errors (取数失败) 与 issues (视图计算问题) 可能报同一代码的同一原因
@@ -732,6 +778,7 @@ def render_portfolio_page() -> None:
                 ["默认 (触发优先)", "阈值等级", "当日涨跌幅 ↓", "当日涨跌幅 ↑"],
                 key="watch_sort",
                 label_visibility="collapsed",
+                width=200,
             )
             trig = trig_all
             # 批量行情失败时 wissues 可能上百条: 逐条 caption 会把自选表挤到
@@ -743,36 +790,21 @@ def render_portfolio_page() -> None:
                 details=False,
             )
             if not trig.empty:
-                for _, r in trig.iterrows():
-                    metric = r.get("metric") or "price"
-                    bv = r.get("base_value")
-                    if (
-                        metric == "pb"
-                        and bv is not None
-                        and pd.notna(bv)
-                    ):
-                        base_txt = f"PB {bv:.2f}"
-                    elif metric == "mcap" and bv is not None and pd.notna(bv):
-                        base_txt = (
-                            f"市值 {bv:,.0f} {r['currency']}"
-                            if abs(bv) < 1e12
-                            else f"市值 {bv / 1e12:,.2f}万亿 {r['currency']}"
-                        )
-                    else:
-                        base_txt = f"现价 {r['price']:,.2f} {r['currency']}"
-                    st.warning(
-                        f"**{r['symbol']}** {r['status']} · {base_txt}"
-                        + (f" · {r['note']}" if r["note"] else ""),
-                        icon=":material/notifications_active:",
-                    )
+                # 触发项可能有几十上百条: 逐条 st.warning 会把自选表挤到几页
+                # 之外。这里折叠成一条摘要 + 定高滚动小表, 默认只占一行。
+                with st.expander(
+                    f"已触发 {len(trig)} 只 · {_trigger_summary(trig)}",
+                    icon=":material/notifications_active:",
+                    # 少量触发直接展开; 几十条时默认收起, 避免刷屏
+                    expanded=len(trig) <= 5,
+                ):
+                    _render_trigger_table(trig)
             else:
                 st.caption(":material/check_circle: 自选中暂无阈值触发")
             st.caption(
-                f"当前自选范围: {scope} ({len(watch_entries)} 只) · "
-                "只影响自选观察/阈值提醒; 持仓、KPI、净值走势统计全部持仓。"
-                "阈值按当地货币 (基准=pb 时按市净率倍数, "
-                "基准=mcap 时按总市值); I 为预警线 / II 为强提醒线; "
-                "距离 = 触发还需变动百分之几 (上限为负 / 下限为正 = 已越过)。"
+                f"自选范围: {scope} ({len(watch_entries)} 只) · "
+                "只影响自选观察/阈值提醒, 持仓与净值统计全部持仓 · "
+                "阈值按当地货币, I 预警 / II 强提醒。"
             )
             if not wview.empty:
                 mode_map = {
@@ -809,6 +841,12 @@ def render_portfolio_page() -> None:
                     selection_mode="multi-row",
                     key="watchlist_detail_select",
                     column_config={
+                        "symbol": st.column_config.TextColumn("代码", width="small"),
+                        "name": st.column_config.TextColumn("名称", width="medium"),
+                        "market": st.column_config.TextColumn("市场", width="small"),
+                        "price": st.column_config.NumberColumn(
+                            "现价", format="%.3f", width="small"
+                        ),
                         "metric": st.column_config.TextColumn("基准", width="small"),
                         "source": st.column_config.TextColumn(
                             "数据来源",

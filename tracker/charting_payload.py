@@ -86,6 +86,9 @@ def _lwc_options() -> dict:
             "textColor": "#c9d1d9",
             "fontSize": 12,
             "fontFamily": "system-ui, -apple-system, sans-serif",
+            # v5 默认在图表左下角绘制 TradingView 归属 logo; 关闭后
+            # 不再渲染 (图表数据与其余 UI 不受影响)。
+            "attributionLogo": False,
             "panes": {
                 "separatorColor": "rgba(120,140,180,0.25)",
                 "separatorHoverColor": "rgba(120,140,180,0.6)",

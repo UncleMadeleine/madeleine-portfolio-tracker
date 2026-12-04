@@ -331,6 +331,18 @@ class TestKlineComponent:
         assert "setVisibleLogicalRange" in js
         assert "passive: false" in js
 
+    def test_time_scale_stops_at_data_edges(self):
+        """拖到首/末根 K 线就停住, 不滑进空白区."""
+        ts = charting._lwc_options()["timeScale"]
+        assert ts["fixLeftEdge"] is True
+        assert ts["fixRightEdge"] is True
+
+    def test_component_js_clamps_restored_viewport(self):
+        """视口锚点也夹在数据范围内, 防止重绘后还原出左侧空白."""
+        js = charting.kline_component_js()
+        assert "clampLogicalRange" in js
+        assert "bars.length - 1 + rightPad" in js
+
     def test_component_js_has_right_click_menu(self):
         """图表右键: 自己的菜单而不是浏览器原生菜单 (重置/复制/导出)."""
         js = charting.kline_component_js()

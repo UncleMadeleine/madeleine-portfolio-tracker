@@ -377,6 +377,22 @@ export default function (component) {
   // 空数组, 不换锚点空间的话锚点永远不写不读, 数据更新后拖动位置必然重置
   var bars = CFG.candles.length ? CFG.candles
     : (CFG.axis || []).map(function (t) { return { time: t }; });
+  // 可见范围必须落在 [第一根, 最后一根 + rightOffset] 内: 拖到数据两端
+  // 就停住, 不滑进空白区。lightweight-charts 的 fixLeftEdge/fixRightEdge
+  // 负责拖动时的实时约束; 这里再夹一次, 避免视口锚点记录到越界值后,
+  // 下一次组件重建把越界范围还原回来 (会出现左侧一大片空白)。
+  var rightPad = (CFG.options.timeScale && CFG.options.timeScale.rightOffset) || 0;
+  function clampLogicalRange(r) {
+    if (!r || !bars.length) { return r; }
+    var last = bars.length - 1 + rightPad;
+    var from = Number(r.from), to = Number(r.to);
+    if (!isFinite(from) || !isFinite(to)) { return r; }
+    if (to - from >= last) { return { from: 0, to: last }; }
+    if (from < 0) { to -= from; from = 0; }
+    if (to > last) { from -= to - last; to = last; }
+    if (from < 0) { from = 0; }
+    return { from: from, to: to };
+  }
   // 视口还原: 组件因数据更新重建时, 按「锚点 bar 时间 + 分数偏移 + 半宽」还原拖动位置
   // (bar 索引无关, 日/周/月K 通用)。锚点存 window 级 store (按 queryId 键):
   // Streamlit 更新 data 时会重建 .lwc-wrap DOM 节点, DOM 属性随之丢失;
@@ -400,7 +416,9 @@ export default function (component) {
   }
   try {
     chart.timeScale().setVisibleLogicalRange(
-      restored || { from: n - Math.min(n, CFG.initBars), to: n - 1 + 4 }
+      clampLogicalRange(
+        restored || { from: n - Math.min(n, CFG.initBars), to: n - 1 + 4 }
+      )
     );
   } catch (e) {
     try { chart.timeScale().fitContent(); } catch (e2) {}
@@ -409,12 +427,13 @@ export default function (component) {
   chart.timeScale().subscribeVisibleLogicalRangeChange(function (range) {
     if (!range) return;
     if (!bars.length) return;
-    var mid = (range.from + range.to) / 2;
+    var clamped = clampLogicalRange(range);
+    var mid = (clamped.from + clamped.to) / 2;
     var fl = Math.max(0, Math.min(bars.length - 1, Math.floor(mid)));
     window.__lwcViewStore[CFG.queryId] = {
       t: bars[fl].time,
       frac: mid - fl,
-      half: (range.to - range.from) / 2,
+      half: (clamped.to - clamped.from) / 2,
     };
   });
 

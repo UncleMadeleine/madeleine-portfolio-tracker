@@ -119,6 +119,10 @@ def _lwc_options() -> dict:
             "minBarSpacing": 1.2,
             "timeVisible": False,
             "secondsVisible": False,
+            # 拖到数据两端就停住, 不允许继续滑进空白区域 (保留右侧
+            # rightOffset 的少量留白显示最新价)。
+            "fixLeftEdge": True,
+            "fixRightEdge": True,
         },
         "handleScroll": {
             "pressedMouseMove": True,

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 
 from . import cache as cache_mod
+from . import yahoo_data
 from .deps import yfinance as _yf
 from .events_common import (
     CAL_NEG_TTL,
@@ -34,7 +35,12 @@ def _yf_calendar_rows(symbol: str) -> list[dict]:
     """yf.Ticker(symbol).calendar → 原始事件行 (不含窗口过滤)."""
     yf = _yf()
 
-    cal = with_timeout(lambda: yf.Ticker(symbol).calendar, _YF_TIMEOUT)
+    try:
+        cal = with_timeout(lambda: yf.Ticker(symbol).calendar, _YF_TIMEOUT)
+    finally:
+        # 单票 calendar 也会经 YfData.cache_get 缓存 Response (含 curl 句柄);
+        # 多线程批量取数后句柄会长期驻留, 每票取完即释放。
+        yahoo_data.reset_yfinance_response_cache()
     if not isinstance(cal, dict):
         return []
     out: list[dict] = []

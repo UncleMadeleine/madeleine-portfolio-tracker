@@ -505,3 +505,21 @@ def test_status_reports_shared_leader(monkeypatch, tmp_path):
         assert leader["external"] is False
     finally:
         warm_mod.release_warm_leader()
+
+
+def test_warm_once_releases_yfinance_response_cache(monkeypatch):
+    """每轮保温结束都要清空 yfinance 的 Response 缓存 (curl fd 泄漏根因)."""
+    calls = []
+    monkeypatch.setattr(
+        warm_mod.yahoo_data,
+        "reset_yfinance_response_cache",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    monkeypatch.setattr(warm_mod, "_warn_if_fd_pressure", lambda: None)
+    warm_mod.warm_once(
+        include_quotes=False,
+        include_history=False,
+        include_valuation=False,
+        include_calendar=False,
+    )
+    assert calls and calls[0]["collect"] is True

@@ -131,3 +131,28 @@ def test_metrics_row_raises_when_no_metrics(monkeypatch):
     _install(monkeypatch, _FakeYf(pd.DataFrame(), info={"marketCap": 1.0}))
     with pytest.raises(RuntimeError, match="未返回估值指标"):
         yahoo_data.metrics_row("BTC-USD")
+
+
+def test_reset_yfinance_response_cache_clears_lru(monkeypatch):
+    """yfinance 的 Response lru_cache 会持有 curl 句柄: 必须能主动清空."""
+    import yfinance  # noqa: F401 - 让 helper 的 sys.modules 判定成立
+
+    from yfinance.data import YfData
+
+    calls = []
+
+    class _Cache:
+        def cache_clear(self):
+            calls.append(True)
+
+    monkeypatch.setattr(YfData, "cache_get", _Cache())
+    assert yahoo_data.reset_yfinance_response_cache() is True
+    assert calls == [True]
+
+
+def test_reset_yfinance_response_cache_noop_when_not_loaded(monkeypatch):
+    """未导入 yfinance 的 CLI 路径不因清理逻辑触发重型 import."""
+    import sys
+
+    monkeypatch.delitem(sys.modules, "yfinance", raising=False)
+    assert yahoo_data.reset_yfinance_response_cache() is False

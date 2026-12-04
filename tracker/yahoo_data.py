@@ -17,11 +17,46 @@
 from __future__ import annotations
 
 import math
+import sys
 
 import pandas as pd
 
 from .deps import yfinance as _yf
 from .util import with_timeout
+
+
+def reset_yfinance_response_cache(*, collect: bool = False) -> bool:
+    """清空 yfinance 的 Response lru_cache, 释放其持有的 curl 句柄 (fd).
+
+    yfinance 1.5.x 的 ``YfData.cache_get`` 用 ``lru_cache(64)`` 缓存整个
+    ``Response`` 对象; curl_cffi 的响应持有 ``Curl`` 句柄 (eventfd + socket),
+    失败响应 (404/限流/退市代码) 同样会被缓存。长驻进程里这些句柄随缓存
+    驻留, 累计到 ``RLIMIT_NOFILE`` 后所有文件/网络操作都会 EMFILE —— 保温
+    服务曾因此在几天后把持仓/自选静默读成空。
+
+    清空缓存即可释放句柄; ``collect=True`` 再用 gc 回收 Response 的引用环
+    (curl 句柄在环里, 仅 cache_clear 不一定立刻析构)。yfinance 未导入时
+    是 no-op, 不引入额外冷启动开销。
+    """
+    if "yfinance" not in sys.modules:
+        return False
+    try:
+        from yfinance.data import YfData
+    except Exception:  # noqa: BLE001 - 可选依赖/版本差异不能影响取数
+        return False
+    cache_clear = getattr(YfData.cache_get, "cache_clear", None)
+    if not callable(cache_clear):
+        return False
+    try:
+        cache_clear()
+    except Exception:  # noqa: BLE001
+        return False
+    if collect:
+        import gc
+
+        gc.collect()
+    return True
+
 
 #: 历史K线单码请求硬超时 (yfinance 内部可能重试/半开连接)
 HISTORY_TIMEOUT = 60.0
@@ -65,7 +100,12 @@ def history(
 
     网络调用放在守护线程里硬超时; 无数据时抛 RuntimeError (调用方按源链降级)。
     """
-    df = with_timeout(_download, timeout, symbol, start_date, end_date)
+    try:
+        df = with_timeout(_download, timeout, symbol, start_date, end_date)
+    finally:
+        # 失败/退市代码的响应也会进 yfinance 的 lru_cache, 每次取数后主动
+        # 释放, 避免长驻进程累积 curl 句柄 (见 reset_yfinance_response_cache)。
+        reset_yfinance_response_cache()
     if df is None or df.empty:
         raise RuntimeError(f"{symbol}: Yahoo 无历史数据")
     if isinstance(df.columns, pd.MultiIndex):
@@ -88,7 +128,10 @@ def history(
 
 def info(symbol: str) -> dict:
     """单代码 ``Ticker.get_info()`` 原始快照 (空响应返回 {})."""
-    return _yf().Ticker(symbol).get_info() or {}
+    try:
+        return _yf().Ticker(symbol).get_info() or {}
+    finally:
+        reset_yfinance_response_cache()
 
 
 def _finite(value: object) -> float | None:

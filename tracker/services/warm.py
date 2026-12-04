@@ -43,6 +43,7 @@ except ImportError:  # pragma: no cover - Unix/macOS
 from .. import events as events_mod
 from .. import prices
 from .. import storage
+from .. import yahoo_data
 from ..cache import CACHE_TTL, STALE_TTL
 from ..fx import get_fx_rates
 from ..symbols import Market, canonical, parse
@@ -142,6 +143,26 @@ def refresh_period(n_symbols: int) -> float:
     )
 
 
+def _warn_if_fd_pressure() -> None:
+    """fd 使用率超过 70% 时告警 (Linux; 其它平台静默跳过).
+
+    2026-12 的保温服务曾因 yfinance 响应缓存持有 curl 句柄, 几天后撞到
+    ``RLIMIT_NOFILE=1024``; 之后每次读盘都 EMFILE, 被上层当成「无持仓/自选」
+    静默跳过。这里在每轮保温后做一次廉价体检, 让类似泄漏在日志里可见。
+    """
+    try:
+        import resource
+
+        soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        used = len(os.listdir("/proc/self/fd"))
+    except (ImportError, OSError, ValueError):
+        return
+    if soft and soft > 0 and used >= soft * 0.7:
+        logger.warning(
+            "文件描述符使用率偏高: %d/%d, 可能存在句柄泄漏", used, soft
+        )
+
+
 def refresh_key(plan: dict) -> tuple:
     """刷新任务键: 行情参数 + 汇率参数 (任一变化都是新任务)."""
     return (plan.get("quotes"), plan.get("fx"))
@@ -183,6 +204,10 @@ def start_refresh(key: tuple, plan: dict) -> bool:
             from .. import health
 
             health.flush()
+            # yfinance 的 Response 缓存会持有 curl 句柄; 后台线程每次刷新
+            # 结束即释放, 避免长驻进程累积到 fd 上限 (见 yahoo_data 说明)。
+            yahoo_data.reset_yfinance_response_cache(collect=True)
+            _warn_if_fd_pressure()
 
     return _quote_coordinator.start(key, _run)
 
@@ -878,6 +903,10 @@ def warm_once(
         from .. import health
 
         health.flush()
+        # 释放 yfinance 响应缓存里的 curl 句柄 (eventfd/socket) 及其引用环;
+        # 这是 2026-12 保温服务静默失效 (fd 1024/1024) 的根因。
+        yahoo_data.reset_yfinance_response_cache(collect=True)
+        _warn_if_fd_pressure()
 
 
 def status() -> dict:

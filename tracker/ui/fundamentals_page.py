@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from . import settings, theme
+from .search_widget import render_symbol_search
 
 from tracker import ah_premium, charting, filings, valuation
 from tracker.util import format_pct as _fmt_pct
@@ -341,6 +342,15 @@ def _render_valuation() -> None:
         "股息率、最近财报链接, 以及 A股/港股/美股的历史 PE/PB 曲线。"
     )
 
+    def _pick_valuation_symbol(code: str) -> None:
+        st.session_state["valuation_symbol"] = code
+
+    render_symbol_search(
+        prefix="valuation",
+        on_pick=_pick_valuation_symbol,
+        domains=("cn", "global"),
+    )
+
     c_code, c_range, c_force = st.columns(
         [3, 1, 1.2], vertical_alignment="bottom"
     )
@@ -465,6 +475,19 @@ def _render_ah_premium() -> None:
     a_raw = selected.a_symbol if selected else "601398.SS"
     h_raw = selected.h_symbol if selected else "1398.HK"
     if manual:
+        def _pick_ah_symbol(code: str) -> None:
+            # 选中 H 股填 H 输入框, 其余填 A 股输入框
+            if code.upper().endswith(".HK"):
+                st.session_state["ah_h_code"] = code
+            else:
+                st.session_state["ah_a_code"] = code
+
+        render_symbol_search(
+            prefix="ah",
+            on_pick=_pick_ah_symbol,
+            domains=("cn", "global"),
+            query_label="搜索 A 股 / 港股 (选中填入对应输入框)",
+        )
         c_a, c_h = st.columns(2)
         a_raw = c_a.text_input(
             "A 股代码",

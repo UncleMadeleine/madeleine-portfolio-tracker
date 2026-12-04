@@ -10,7 +10,9 @@ import tracker.ah_premium as ah
 import tracker.filings as filings
 import tracker.prices as prices
 import tracker.ui.fundamentals_page as fundamentals_page
+import tracker.ui.search_widget as search_widget
 from tracker import valuation
+from tracker.providers.base import SymbolEntry
 
 _SCRIPT = """
 import tracker.ui.fundamentals_page as fp
@@ -193,6 +195,68 @@ def test_valuation_view_renders_pe_pb_dividend(monkeypatch, kv_pairs):
     assert payload["lines"][0]["name"] == "市盈率 (TTM)"
     assert payload["unit"] == "x"
     assert payload["lines"][0]["data"]
+
+
+def test_valuation_view_has_symbol_search(monkeypatch, kv_pairs):
+    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    assert any(t.key == "valuation_search_query" for t in at.text_input)
+
+
+def _patch_provider_search(monkeypatch, entries):
+    """搜索控件按 domains 直接调 provider.search; 测试里替换掉网络源."""
+    monkeypatch.setattr(
+        search_widget.PROVIDERS["cn"], "search", lambda q, limit=8: []
+    )
+    monkeypatch.setattr(
+        search_widget.PROVIDERS["global"],
+        "search",
+        lambda q, limit=8: [SymbolEntry(**e) for e in entries],
+    )
+
+
+def test_valuation_search_pick_fills_code(monkeypatch, kv_pairs):
+    _patch_provider_search(
+        monkeypatch,
+        [
+            {
+                "code": "AAPL",
+                "name": "Apple Inc.",
+                "market": "美股",
+                "type": "global",
+            }
+        ],
+    )
+    at, _ = _rendered(monkeypatch, kv_pairs, view="估值指标")
+    at.text_input(key="valuation_search_query").set_value("AAPL").run()
+    assert not at.exception
+    at.selectbox(key="valuation_search_select_global").select(
+        "AAPL · Apple Inc."
+    ).run()
+    assert not at.exception
+    assert at.text_input(key="valuation_symbol").value == "AAPL"
+
+
+def test_ah_manual_search_pick_fills_h_code(monkeypatch, kv_pairs):
+    _patch_provider_search(
+        monkeypatch,
+        [
+            {
+                "code": "0700.HK",
+                "name": "腾讯控股",
+                "market": "港股",
+                "type": "global",
+            }
+        ],
+    )
+    at, _ = _rendered(monkeypatch, kv_pairs)
+    at.toggle(key="ah_manual").set_value(True).run()
+    at.text_input(key="ah_search_query").set_value("0700").run()
+    assert not at.exception
+    at.selectbox(key="ah_search_select_global").select(
+        "0700.HK · 腾讯控股"
+    ).run()
+    assert not at.exception
+    assert at.text_input(key="ah_h_code").value == "0700.HK"
 
 
 def test_valuation_view_switches_history_metric(monkeypatch, kv_pairs):

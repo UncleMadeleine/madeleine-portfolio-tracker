@@ -7,8 +7,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
-
 import pandas as pd
 import streamlit as st
 
@@ -39,9 +37,9 @@ from .kline_state import (  # noqa: F401 - 兼容再导出
     record_recent,
     set_quick_symbols,
 )
+from .search_widget import render_symbol_search
 
-from tracker import charting, fx, mcap, search
-from tracker.providers import PROVIDERS
+from tracker import charting, fx, mcap
 from tracker.symbols import parse, type_for_symbol
 from tracker.util import normalize_dates as _naive_dates
 
@@ -402,7 +400,7 @@ def render_compare_controls(
     """
     chart_symbols = list(dict.fromkeys(quick_symbols))
     # 搜索框: 名称/片段在线匹配, 选中追加进对比代码 (复用单只查询的搜索接口)
-    _render_symbol_search(prefix="cmp", on_pick=_append_compare_symbol)
+    render_symbol_search(prefix="cmp", on_pick=_append_compare_symbol)
     # 搜索/手输过的代码持久注入候选 (multiselect options 为纯展示, 不做状态源)
     chart_symbols = list(
         dict.fromkeys(chart_symbols + list(st.session_state.get("compare_extra", [])))
@@ -664,6 +662,12 @@ def render_compare_controls(
         )
 
 
+def _pick_kline_symbol(code: str) -> None:
+    """搜索选中 → 回填单只查询代码框并视为已提交 (下一轮直接查询)."""
+    st.session_state["kline_symbol"] = code
+    st.session_state["kline_last_symbol"] = None
+
+
 def _append_compare_symbol(code: str) -> None:
     """搜索选中 → 追加进对比代码 (multiselect 状态须在本轮该 widget 实例化前写入)."""
     extra = st.session_state.get("compare_extra") or []
@@ -674,78 +678,6 @@ def _append_compare_symbol(code: str) -> None:
     if code not in cur:
         cur.append(code)
     st.session_state["compare_sel"] = cur
-
-
-def _render_symbol_search(
-    *, prefix: str = "kline", on_pick=None, domains=None, query_label=None
-) -> None:
-    """搜索框: 输入代码/名称片段 → provider 分域搜索 → 分域下拉展示.
-
-    prefix 区分多入口 widget key (单只查询/走势对比); on_pick(code) 在
-    on_change 回调里执行 (本轮后续 widget 实例化前, 可安全写其状态)。
-    prefix=kline 时保持旧行为: 选中回填代码输入框并触发查询。
-    domains 限定搜索域 (如 ("crypto",) 只搜加密货币), None 为全三域。
-    """
-    sq = st.text_input(
-        query_label or "搜索股票 (代码或名称)",
-        value="",
-        key=f"{prefix}_search_query",
-        placeholder="如: 苹果 · 腾讯 · 茅台 · AAPL · 0700 · BTC",
-        help="输入代码或名称片段, 各市场分组展示匹配结果, 选中即可填入",
-    )
-    sq = (sq or "").strip()
-    if not sq:
-        return
-    # domains 限定时只调用对应 provider.search() (加密货币页不触碰股票域接口);
-    # 分组 dict 仍按三域键返回, 渲染逻辑不变。
-    if domains is None:
-        grouped = search.search_grouped(sq, limit_per_domain=8)
-    else:
-        grouped = {t: [] for t in search.search_grouped("").keys()}
-        for t in domains:
-            try:
-                grouped[t] = [
-                    asdict(e) for e in PROVIDERS[t].search(sq, limit=8)
-                ]
-            except Exception:
-                grouped[t] = []
-    labels = {"cn": "🇨🇳 A股/北交所", "global": "🌐 美股/港股", "crypto": "🪙 加密货币"}
-
-    def _pick_legacy(code: str):
-        st.session_state["kline_symbol"] = code
-        # 触发查询 (与手动回车等价)
-        st.session_state["kline_last_symbol"] = None
-
-    if on_pick is None:
-        on_pick = _pick_legacy
-    total = sum(len(v) for v in grouped.values())
-    if not total:
-        st.caption("无匹配结果 —— 可直接在下方代码框输入完整代码")
-        return
-    for t, items in grouped.items():
-        if not items:
-            continue
-        options = [f"{r['code']} · {r['name']}" for r in items]
-        code_by_opt = dict(zip(options, [r["code"] for r in items]))
-        key = f"{prefix}_search_select_{t}"
-
-        def _pick(t=t, key=key, code_by_opt=code_by_opt):
-            # key 必须绑默认参数: on_change 回调延迟执行时, 循环变量 key 已被
-            # 覆盖成最后一个非空域的 key, 不绑会读到别的下拉框的值 (选中失效)
-            code = code_by_opt.get(st.session_state.get(key))
-            if code:
-                on_pick(code)
-            if st.session_state.get(key) is not None:
-                del st.session_state[key]  # 复位下拉, 同一结果可重复选
-
-        st.selectbox(
-            labels[t],
-            options,
-            index=None,
-            key=key,
-            on_change=_pick,
-            placeholder=f"{len(options)} 条匹配, 选择以填入代码...",
-        )
 
 
 def _render_slide_mode(
@@ -904,7 +836,7 @@ def render_kline_controls(
             st.session_state["_kline_query_param_key"] = qp_key
 
     # ---- 搜索框: 按代码或名称模糊匹配, 选中后自动填入代码输入框 ----
-    _render_symbol_search()
+    render_symbol_search(prefix="kline", on_pick=_pick_kline_symbol)
 
     c1, c2, c3, c4, c5 = st.columns(
         [3, 1, 1, 1, 1.25], vertical_alignment="bottom"
@@ -1264,7 +1196,7 @@ def render_crypto_compare_controls(
     crypto_candidates = [
         s for s in quick_symbols if type_for_symbol(s) == "crypto"
     ]
-    _render_symbol_search(
+    render_symbol_search(
         prefix="ccmp",
         on_pick=_append_crypto_compare_symbol,
         domains=("crypto",),

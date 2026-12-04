@@ -750,6 +750,25 @@ def test_theme_trackpad_guard_blocks_history_swipe():
     assert "stSidebarCollapseButton" in js
 
 
+def test_theme_wide_datagrid_uses_outer_scroll():
+    """宽表统一改为外层原生横向滚动, 避免 Glide 内部滚动时表头/内容错位."""
+    from tracker.ui import theme
+
+    js = theme._DATAGRID_WIDE_JS
+    # 桌面与移动端同一套逻辑: 不以 pointer 类型分流
+    assert "pointer: coarse" not in js
+    # 用内容宽度撑开表格, 并让外层容器可横向滚动
+    assert "--wmyidgi-0" in js
+    assert "fp-grid-scroll" in js
+    assert "overflow-x:auto" in js
+    # 允许手势/滚轮从表格内部冒泡到外层容器 (Streamlit 默认 contain 会拦住)
+    assert "overscroll-behavior-x:auto" in js
+    # Streamlit 重跑/改列宽后要重新应用; 能放下时还原
+    assert "MutationObserver" in js
+    assert "resize" in js
+    assert "reset(" in js
+
+
 def test_theme_css_has_no_raw_lt():
     """CSS 里出现 "<" 会让 st.html 的 DOMPurify 丢弃整个 style 标签.
 

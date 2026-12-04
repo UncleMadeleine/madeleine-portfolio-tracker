@@ -43,9 +43,12 @@ _TABLE_CONTEXT_MENU_JS = CTX_MENU_KIT_JS + read_asset("context_menu.js")
 
 _TRACKPAD_GUARD_JS = read_asset("trackpad_guard.js")
 
+_DATAGRID_WIDE_JS = read_asset("datagrid_wide.js")
+
 
 _CONTEXT_MENU = None
 _TRACKPAD_GUARD = None
+_DATAGRID_WIDE = None
 
 
 def _context_menu():
@@ -80,6 +83,21 @@ def _trackpad_guard():
             js=_TRACKPAD_GUARD_JS,
         )
     return _TRACKPAD_GUARD
+
+
+def _datagrid_wide():
+    """惰性注册宽表组件: 触屏上改由外层容器横向滚动, 避免表头/内容错位."""
+    global _DATAGRID_WIDE
+    from streamlit.components.v2 import get_bidi_component_manager
+
+    if _DATAGRID_WIDE is None or get_bidi_component_manager().get(
+        "fp_datagrid_wide"
+    ) is None:
+        _DATAGRID_WIDE = st.components.v2.component(
+            "fp_datagrid_wide",
+            js=_DATAGRID_WIDE_JS,
+        )
+    return _DATAGRID_WIDE
 
 
 # 右键菜单有副作用的操作 (删除) 经组件 trigger 回到 Python, 暂存在 session
@@ -119,6 +137,8 @@ def inject() -> None:
     _stash_context_action(result)
     # 触控板双指横滑不触发浏览器前进/后退 (尤其在侧边栏持仓表附近)
     _trackpad_guard()(key="fp_trackpad_guard", height=0)
+    # 触屏宽表: 表格撑到内容宽度, 由外层原生滚动, 防止拖动时表头与内容错位
+    _datagrid_wide()(key="fp_datagrid_wide", height=0)
 
 
 def page_header(title: str, eyebrow: str = "", right_html: str = "") -> None:

@@ -5,11 +5,11 @@ description: Use when the user asks to check or manage their investment portfoli
 
 # Madeleine Portfolio Tracker CLI
 
-本地多市场投资组合追踪 (A股/B股/北交所/港股/美股/德股/荷兰股/英股/加股/澳股/新加坡股/巴西股 + 加密货币 + 宏观/风险指数)。
+本地多市场投资组合追踪 (A股/B股/北交所/港股/美股/德股/荷兰股/英股/加股/澳股/日股/韩股/新加坡股/巴西股 + 加密货币 + 宏观/风险指数)。
 数据层抽象为 **provider 层** (`tracker/providers/`): 四个市场域各一个 provider —
-全球股票 (美股/港股, 长桥→IBKR→yfinance→港股 akshare→港股新浪兜底)、A股/B股 (.SS/.SZ/.BJ, akshare 固定优先→新浪→yfinance)、
+全球股票 (美股/港股/欧股/日韩等, IBKR→长桥→yfinance→港股 akshare→港股新浪兜底)、A股/B股 (.SS/.SZ/.BJ, 长桥可选前置→akshare 固定优先→新浪→yfinance)、
 加密货币 (`BASE-QUOTE` 连字符代码, Binance 优先→Gate.io→Hyperliquid(仅USD系)→yfinance; 数据源偏好 settings.json `crypto_source` 或 CLI `--crypto-source`, 默认 auto=默认链, 指定源前置失败自动回落),
-指数 (`IX.<KEY>`, 中国指数 akshare 优先, 其余 yfinance→akshare 新浪兜底; 水泥网/商品期货/恒生官网/Cameco 铀价指数为专属源无兜底)。
+指数 (`IX.<KEY>`, 中国指数 akshare 优先, 其余 yfinance→akshare 新浪兜底; 水泥网/商品期货/恒生官网/Cameco 铀价/FRED 国债与信用利差指数为专属源无兜底)。
 各域只在投资组合/watchlist 聚合, 数据层面严格分域。有 Streamlit 页面
 (`python -m streamlit run tracker/ui/app.py`, 9 页: 组合 `/` · K线 `/kline` · 指数K线 `/index` · 基本面 `/fundamentals` · 日历 `/calendar` · 钱包净值 `/wallet` · 导入 `/import` · 数据健康 `/health` · 设置 `/settings`)
 和命令行两套入口。**AI 操作请优先用 CLI。**
@@ -88,6 +88,8 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 | 英股 | `.L` | `BP.L` | GBP | global | Yahoo 报价为便士, 系统自动 ÷100; `.IL`=LSE 国际挂盘 (IOB, 如 `KAP.IL` Kazatomprom GDR, **USD 计价**), `.AL` 同属伦交所 |
 | 加股 | `.TO` 等 | `RY.TO` | CAD | global | `.V`/`.CN`/`.NE` |
 | 澳股 | `.AX` | `BHP.AX` | AUD | global | |
+| 日股 | `.T` | `9984.T` `6758.T` | JPY | global | 东京证券交易所 (JPX); `.JP` 别名自动归一为 `.T`; 代码为 4 位数字, 不补零 |
+| 韩股 | `.KS`/`.KQ` | `005930.KS` `005935.KS` `035720.KQ` | KRW | global | KRX: `.KS`=KOSPI 主板, `.KQ`=KOSDAQ; 6 位代码保留前导零; 普通股/优先股为并列代码 (三星电子 `005930.KS` / 优先股 `005935.KS`); `.KR` 不作为别名 (两板同族无法判归哪板) |
 | 新加坡股 | `.SI` | `D05.SI` | SGD / USD | global | `.SG` 别名自动归一为 `.SI` (yfinance 无 `.SG` 数据); SGX 有 SGD 与 USD 计价证券 |
 | 巴西股 | `.SA` | `PETR4.SA` | BRL | global | B3; IBKR 交易所代号 `B3` (旧 `BVMF` 已下线) |
 | 加密货币 | `-QUOTE` | `BTC-USD` `ETH-USDT` | 计价货币 | crypto | 无分隔符 `BTCUSD` 自动补全; 稳定币计价按 USD 等价估值 |
@@ -113,7 +115,7 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 | global | IBKR(可选, 优先)→ 长桥(可选)→ EODHD(可选, quotes=primary)→ yfinance 批量 → 港股 akshare → EODHD(可选, quotes=fallback) → 港股新浪 | IBKR(可选)→ 长桥(可选)→ EODHD(可选, priority=primary)→ yfinance (港股可 `--akshare` 翻转) → EODHD(可选, fallback) |
 | cn | **akshare 优先** → 新浪 → yfinance (长桥可选前置, 沪深代码 .SH/.SZ) | **akshare 优先** → yfinance (长桥可选前置) |
 | crypto | **Binance API** → Gate.io 现货 → Hyperliquid 永续(仅USD系) → yfinance (偏好 `crypto_source`/`--crypto-source`) | **Binance klines** → Gate.io → Hyperliquid → yfinance |
-| index | — (指数无实时行情, 不参与持仓聚合) | 中国指数 **akshare 优先** → yfinance; 美股 SPX/NDX/DJI 有新浪兜底; 水泥网 (CEMPI 等) / 商品期货主力连续 (`IX.AU` 黄金 `IX.AG` 白银 `IX.JD` 鸡蛋 `IX.M` 豆粕 `IX.A` 豆一 `IX.B` 豆二 `IX.LH` 生猪 `IX.LC` 碳酸锂) / Cameco 铀价 (`IX.URANIUM` 现货 `IX.URANIUM_LT` 长协, 月K) / 恒生官网 (IX.HSAHP) 为专属源无兜底 |
+| index | — (指数无实时行情, 不参与持仓聚合) | 中国指数 **akshare 优先** → yfinance; 美股 SPX/NDX/DJI 有新浪兜底; 水泥网 (CEMPI 等) / 商品期货主力连续 (`IX.AU` 黄金 `IX.AG` 白银 `IX.JD` 鸡蛋 `IX.M` 豆粕 `IX.A` 豆一 `IX.B` 豆二 `IX.LH` 生猪 `IX.LC` 碳酸锂) / Cameco 铀价 (`IX.URANIUM` 现货 `IX.URANIUM_LT` 长协, 月K) / FRED 国债与信用利差 (`IX.US2Y` / `IX.US10Y2Y` / `IX.US10Y3M` / `IX.IG_OAS`·`IX.BBB_OAS`·`IX.HY_OAS`·`IX.CCC_OAS`) / 恒生官网 (IX.HSAHP) 为专属源无兜底 |
 
 逐代码源链可在设置页「数据源 → 回退顺序」按 provider / 行情 / 历史拖动编辑
 （自动保存到 `settings.json` 的 `source_order`，也支持 ↑/↓ 与 Alt/Ctrl+↑/↓）。
@@ -214,7 +216,7 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   - 缺字段自动继承模板/兜底值; 所有下划线开头的键 (`_comment`/`_说明`) 被忽略
   - Gateway 端口由 `mode` 决定 (paper=4002 / live=4001), 显式 `"port"` 优先, env `IBKR_MODE` 可临时覆盖
   - `exchanges` 键名与 `contract_spec` 读取的一致: US/HK/CN_SH/CN_STAR/CN_SZ/BJ/DE/NL/GB/GB_IOB
-    (LSE 国际挂盘 IOB, 默认 `IOB`, 对应 `.IL` 后缀)/CA/CA_V/CA_CN/CA_NE/AU/SG/BR;
+    (LSE 国际挂盘 IOB, 默认 `IOB`, 对应 `.IL` 后缀)/CA/CA_V/CA_CN/CA_NE/AU/JP/KR/KR_KQ/SG/BR;
     删除某个键即用内置默认路由
   - **开发 IBKR 相关功能前必读 `docs/ibkr-readonly-api.md`**: 本项目只用只读 API
     (行情/K线/汇率/持仓), 禁写 API (下单/撤单/订单信息查询, 只读模式下不可得)
@@ -228,7 +230,7 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
     <数据目录>/var/longport_oauth_state.json, 事件流: starting → waiting(含授权 URL) → ok/error
   - 长桥代码映射: 内部 0700.HK ↔ 700.HK, 600519.SS ↔ 600519.SH, AAPL ↔ AAPL.US,
     D05.SI ↔ D05.SG, 000001.SZ 等深市代码原样支持, 类别股/优先股 TAP-A ↔ TAP.A.US /
-    WFC-PL ↔ WFC.PR.L.US; 德英加澳/北交所不支持 (行情前置自动跳过, 回落默认源)
+    WFC-PL ↔ WFC.PR.L.US; 德英加澳日韩/北交所不支持 (行情前置自动跳过, 回落默认源)
   - 长桥账户里的退市/改码旧代码 (ERJ→EMBJ、BRFS→MBRF3.SA 等, 见 `tracker/symbol_migrations.py`)
     导入时自动迁移到接替代码, 无接替码则跳过并说明
 - `eodhd.json`: EODHD 付费源 (BYOK, 可选; env `EODHD_CONFIG` 指定路径, token 也可用

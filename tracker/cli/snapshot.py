@@ -66,6 +66,7 @@ def take_snapshot_from_args(args):
         use_longport=getattr(args, "longport", False),
         crypto_source=getattr(args, "crypto_source", "auto"),
         source_strict=_source_strict(args),
+        include_yield=bool(getattr(args, "yield_ttm", False)),
     )
 
 
@@ -146,7 +147,10 @@ def run_snapshot(args) -> None:
             "display.max_columns",
             None,
         ):
-            print(wview.reindex(columns=WATCH_COLS).to_string(index=False))
+            cols = list(WATCH_COLS)
+            if "dividend_yield_ttm_pct" in wview.columns:
+                cols.append("dividend_yield_ttm_pct")
+            print(wview.reindex(columns=cols).to_string(index=False))
         trig = triggered_entries(wview)
         if not trig.empty:
             print(f"\n🔔 阈值提醒 ({len(trig)}):")
@@ -157,6 +161,8 @@ def run_snapshot(args) -> None:
                     trigger_text = f"PB {bv:,.2f}"
                 elif metric == "mcap" and bv is not None and pd.notna(bv):
                     trigger_text = f"市值 {bv:,.0f} {r['currency']}"
+                elif metric == "dividend_yield" and bv is not None and pd.notna(bv):
+                    trigger_text = f"TTM 股息率 {bv:.2f}%"
                 else:
                     trigger_text = f"现价 {r['price']:,.2f} {r['currency']}"
                 print(f"  {r['symbol']} {r['status']} {trigger_text}")
@@ -184,6 +190,15 @@ def main(argv=None) -> None:
     ap.add_argument("--akshare", action="store_true", help="A股/港股优先走 akshare")
     ap.add_argument(
         "--ibkr", action="store_true", help="优先使用 IBKR 行情 (需 IB Gateway)"
+    )
+    ap.add_argument(
+        "--yield",
+        dest="yield_ttm",
+        action="store_true",
+        help=(
+            "自选表附带 TTM 股息率列 "
+            "(源顺序沿用「实时行情」链, 6h 缓存)"
+        ),
     )
     ap.add_argument("--json", action="store_true", help="输出 JSON 而非表格")
     ap.add_argument("--save", action="store_true", help="同时把本次快照写入历史净值")

@@ -17,7 +17,7 @@
       "history": ["akshare", "yfinance"]
     }
   },
-  "_source_order说明": "列表从上到下即优先级; 手写配置里未列出的源自动补到末尾。可选别名: yahoo→yfinance, gate.io→gate。IBKR/长桥也参与排序, use_ibkr/use_longport 只控制是否启用。",
+  "_source_order说明": "列表从上到下即优先级; 手写配置里未列出的源自动补到末尾。可选别名: yahoo→yfinance, gate.io→gate。IBKR/长桥也参与排序, use_ibkr/use_longport 只控制是否启用。TTM 股息率复用 quote 链顺序, 自动跳过没有股息率字段的东财/新浪。",
   "color_scheme": "cn",
   "prefer_akshare": false,
   "use_ibkr": false,

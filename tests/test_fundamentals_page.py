@@ -192,7 +192,8 @@ def test_valuation_view_renders_pe_pb_dividend(monkeypatch, kv_pairs):
     labels = [m.label for m in at.metric]
     assert "PE (TTM)" in labels
     assert "PB" in labels
-    assert "股息率" in labels
+    assert "股息率 (TTM)" in labels
+    assert "股息率 (前瞻)" in labels
     assert "5 年平均股息率" in labels
     payload = _payload(captured, "市盈率 (TTM)")
     assert payload["lines"][0]["name"] == "市盈率 (TTM)"

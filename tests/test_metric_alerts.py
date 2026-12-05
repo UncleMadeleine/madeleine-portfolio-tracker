@@ -12,6 +12,7 @@ import pytest
 
 from tracker.prices import Quote
 from tracker.rules import (
+    METRIC_DIVIDEND_YIELD,
     METRIC_MCAP,
     METRIC_PB,
     METRIC_PRICE,
@@ -19,6 +20,7 @@ from tracker.rules import (
     STATUS_NO_DATA,
     STATUS_UPPER_1,
     STATUS_WITHIN,
+    entry_dividend_yield,
     entry_market_cap,
     evaluate_thresholds,
     metric_for_entry,
@@ -80,6 +82,13 @@ class TestMetricForEntry:
         """两条手写键并存时 PB 优先 (历史上 PB 键先落地)."""
         assert metric_for_entry({"pb": 4.0, "mcap": 1e12}) == METRIC_PB
 
+    def test_legacy_dividend_yield_key_infers_metric(self):
+        assert metric_for_entry({"dividend_yield": 4.5}) == METRIC_DIVIDEND_YIELD
+        assert metric_for_entry(
+            {"dividend_yield_ttm": 4.5}
+        ) == METRIC_DIVIDEND_YIELD
+        assert metric_for_entry({"dividend_yield": None}) == METRIC_PRICE
+
     def test_non_finite_or_garbage_override_does_not_switch_metric(self):
         """NaN/inf/非数字覆盖值不算有效数据, 不得把基准切到 pb/mcap.
 
@@ -104,6 +113,12 @@ class TestMetricNormalization:
     def test_metric_pb_kept(self):
         e = normalize_watch_entry({"symbol": "AAPL", "metric": "PB", "upper_1": 5})
         assert e["metric"] == "pb"
+
+    def test_metric_dividend_yield_alias_normalized(self):
+        e = normalize_watch_entry(
+            {"symbol": "AAPL", "metric": "dividend_yield_ttm", "lower_1": 4}
+        )
+        assert e["metric"] == "dividend_yield"
 
     def test_metric_price_dropped(self):
         """缺省基准 (无 metric 键) 不落盘, 文件保持干净."""
@@ -694,6 +709,123 @@ class TestMetricCli:
             ["watchlist", "add", "AAPL", "--metric", "mcap"]
         )
         assert args.metric == "mcap"
+
+    def test_watchlist_parser_accepts_dividend_yield_and_yield_flag(self):
+        from tracker.cli import build_parser
+
+        args = build_parser().parse_args(
+            [
+                "watchlist",
+                "list",
+                "--yield",
+                "--metric",
+                "dividend_yield",
+            ]
+        )
+        assert args.yield_ttm is True
+        assert args.metric == "dividend_yield"
+
+    def test_snapshot_parser_accepts_yield_flag(self):
+        from tracker.cli import build_parser
+
+        args = build_parser().parse_args(["snapshot", "--yield"])
+        assert args.yield_ttm is True
+
+
+class TestDividendYieldMetric:
+    def test_metric_alias_and_manual_value(self):
+        assert metric_for_entry({"metric": "dividend_yield_ttm"}) == (
+            METRIC_DIVIDEND_YIELD
+        )
+        assert metric_for_entry({"metric": "ttm_yield"}) == METRIC_DIVIDEND_YIELD
+        assert entry_dividend_yield({"dividend_yield_ttm": 0}) == 0.0
+        assert entry_dividend_yield({"dividend_yield": "4.5"}) == 4.5
+
+    def test_lower_threshold_triggers_on_ttm_yield(self, monkeypatch):
+        import tracker.valuation as v
+
+        monkeypatch.setattr(
+            v, "fetch_dividend_yields", lambda symbols: {s: 3.2 for s in symbols}
+        )
+        entries = [
+            {"symbol": "AAPL", "metric": "dividend_yield", "lower_1": 4.0}
+        ]
+        view, issues = build_watchlist_view(entries, {"AAPL": q("AAPL", 100)})
+        assert not issues
+        row = view.iloc[0]
+        assert row["status"] == STATUS_LOWER_1
+        assert row["base_value"] == 3.2
+        assert row["dividend_yield_ttm_pct"] == 3.2
+        assert bool(row["triggered"])
+
+    def test_manual_yield_skips_fetch(self, monkeypatch):
+        import tracker.valuation as v
+
+        monkeypatch.setattr(
+            v,
+            "fetch_dividend_yields",
+            lambda symbols: pytest.fail("manual value should not fetch"),
+        )
+        entries = [
+            {
+                "symbol": "AAPL",
+                "metric": "dividend_yield",
+                "dividend_yield": 5.5,
+                "upper_1": 5.0,
+            }
+        ]
+        view, issues = build_watchlist_view(entries, {"AAPL": q("AAPL", 100)})
+        assert not issues
+        row = view.iloc[0]
+        assert row["status"] == STATUS_UPPER_1
+        assert row["base_value"] == 5.5
+
+    def test_missing_yield_marks_no_data(self, monkeypatch):
+        import tracker.valuation as v
+
+        monkeypatch.setattr(
+            v,
+            "fetch_dividend_yields",
+            lambda symbols: {s: None for s in symbols},
+        )
+        entries = [
+            {"symbol": "AAPL", "metric": "dividend_yield", "lower_1": 4.0}
+        ]
+        view, issues = build_watchlist_view(entries, {"AAPL": q("AAPL", 100)})
+        assert any("TTM 股息率缺失" in i for i in issues)
+        row = view.iloc[0]
+        assert row["status"] == STATUS_NO_DATA
+        assert not row["triggered"]
+
+    def test_include_yield_adds_display_column(self, monkeypatch):
+        import tracker.valuation as v
+
+        monkeypatch.setattr(
+            v, "fetch_dividend_yields", lambda symbols: {s: 2.5 for s in symbols}
+        )
+        entries = [{"symbol": "AAPL", "upper_1": 120.0}]
+        view, issues = build_watchlist_view(
+            entries, {"AAPL": q("AAPL", 100)}, include_yield=True
+        )
+        assert not issues
+        row = view.iloc[0]
+        assert row["metric"] == METRIC_PRICE
+        assert row["price"] == 100.0  # 价格阈值仍按现价
+        assert row["status"] == STATUS_WITHIN
+        assert row["dividend_yield_ttm_pct"] == 2.5
+
+    def test_price_entry_does_not_fetch_yield_by_default(self, monkeypatch):
+        import tracker.valuation as v
+
+        monkeypatch.setattr(
+            v,
+            "fetch_dividend_yields",
+            lambda symbols: pytest.fail("price-only watchlist should not fetch yield"),
+        )
+        view, _ = build_watchlist_view(
+            [{"symbol": "AAPL", "upper_1": 120.0}], {"AAPL": q("AAPL", 100)}
+        )
+        assert "dividend_yield_ttm_pct" not in view.columns
 
 
 class TestThresholdDistances:

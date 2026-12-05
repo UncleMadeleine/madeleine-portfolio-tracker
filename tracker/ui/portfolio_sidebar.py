@@ -142,7 +142,8 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                 "同一个代码可属多个列表（「所属列表」列用逗号分隔，如: 科技,美股）。"
                 "阈值按当地货币; 两级: upper_1/upper_2、lower_1/lower_2; 可只设一侧。"
                 "指标基准 metric: price=现价 (默认) / pb=市净率 (阈值按 PB 倍数) / "
-                "mcap=总市值 (阈值按当地货币绝对金额)。"
+                "mcap=总市值 (阈值按当地货币绝对金额) / "
+                "dividend_yield=TTM 股息率 (阈值按百分数, 如 4.5)。"
                 "旧格式自动迁移。"
             )
             st.caption("现有列表: " + "、".join(list_names(watch)))
@@ -181,8 +182,11 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                     "lists": st.column_config.TextColumn("所属列表 (逗号分隔)"),
                     "metric": st.column_config.SelectboxColumn(
                         "指标基准",
-                        options=["", "price", "pb", "mcap"],
-                        help="price=现价 (默认); pb=市净率; mcap=总市值",
+                        options=["", "price", "pb", "mcap", "dividend_yield"],
+                        help=(
+                            "price=现价 (默认); pb=市净率; mcap=总市值; "
+                            "dividend_yield=TTM 股息率 (阈值按百分数)"
+                        ),
                     ),
                     "upper_1": st.column_config.NumberColumn("上限 I", format="%.2f"),
                     "upper_2": st.column_config.NumberColumn("上限 II", format="%.2f"),
@@ -259,7 +263,12 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                     metric = str(m_raw).strip().lower()
                     r = {
                         **r,
-                        "metric": metric if metric in ("price", "pb", "mcap") else "price",
+                        "metric": (
+                            metric
+                            if metric
+                            in ("price", "pb", "mcap", "dividend_yield")
+                            else "price"
+                        ),
                     }
                     e = normalize_watch_entry(r)
                     e["symbol"] = key

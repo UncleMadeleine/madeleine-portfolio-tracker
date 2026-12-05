@@ -9,6 +9,10 @@
 
 Gateway 模式: "mode" 字段 paper(模拟, 4002) / live(实盘, 4001),
 env IBKR_MODE > 文件 mode > 默认 paper; 文件里显式 "port" 优先于模式端口。
+
+TTM 股息率: ``fetch_dividend_yields`` 走 generic tick 456
+(``ticker.dividends.past12Months ÷ 现价``), 供 Yahoo/东财/长桥都拿不到时兜底;
+需要本机 Gateway 与对应行情订阅, 失败自动跳过。
 """
 
 from __future__ import annotations
@@ -25,7 +29,13 @@ import pandas as pd
 from .config import load_json_object, merge_config, resolve_config_path
 from .paths import TEMPLATES_DIR, data_home
 from .providers.base import Quote
-from .symbols import Market, ParsedSymbol, is_pence, type_for_symbol
+from .symbols import (
+    Market,
+    ParsedSymbol,
+    is_pence,
+    parse as _parse_symbol,
+    type_for_symbol,
+)
 from .symbol_migrations import migrate_symbol
 from .util import finite_float as _f
 
@@ -78,6 +88,13 @@ _IBKR_CHUNK = 100  # 每块合约数 (守住典型 100 并发限额; 大余额�
 _IBKR_CHUNK_TIMEOUT = 22.0  # 单块 (qualify+reqTickers) 硬超时 (s)
 _IBKR_WASTED_BUDGET = 30.0  # 空块累计耗时预算 (s): 超过则放弃剩余块
 _IBKR_EMPTY_GIVEUP = 2  # 连续空块 (无订阅/无数据): 放弃剩余块
+# TTM 股息率兜底: generic tick 456 (dividends) *不能* 和 snapshot 一起用
+# (IBKR 文档明确 snapshot 不允许 genericTickList), 因此用流式请求等 tick 59
+# 到达后立即 cancel。只处理其它源拿不到 TTM 的少量代码, 块小 + 短超时,
+# 避免未订阅账户把页面拖住。
+_IBKR_DIV_CHUNK = 50
+_IBKR_DIV_TIMEOUT = 4.0  # 单块等待 tick 59 的硬超时 (s)
+_IBKR_DIV_BUDGET = 16.0  # 整次兜底的总预算 (s), 超出放弃剩余块
 # 连上但零行情 (典型: 账户无所查市场的行情订阅): TTL 内跳过整个 IBKR 阶段,
 # 否则每次冷启动都要白等块超时后才落默认源
 _IBKR_NO_DATA_TTL = 300.0
@@ -452,11 +469,15 @@ def get_quotes_ibkr(
     return quotes, None
 
 
-def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str, Quote]:
-    """一块合约的行情: qualify → reqTickers → 提价。
+def _qualify_contract_pairs(
+    ib, m, chunk: list[ParsedSymbol], cfg: dict
+) -> list[tuple[object, str]]:
+    """一块 ParsedSymbol → [(合格合约, yahoo)]; 全部失败返回 [].
 
-    块内硬超时由 ib.RequestTimeout 保证 (连接时统一设置); 单块失败
-    (超时/IBKR 报错) 返回 {} 由调用方计数, 不中断其余块, 也不抛到页面。
+    qualifyContracts 会原地填充成功合约的 conId; 失败项在返回值中可能是
+    None (当前 ib_async) 或被直接过滤掉 (旧版本)。前者按位置取即可; 后者
+    若仍按位置 zip 会整体错位, 把 A 的价格写到 B 的代码上。长度不一致时
+    按返回对象身份过滤输入合约, 保证配对不漂移。
     """
     pairs = []
     for p in chunk:
@@ -469,14 +490,10 @@ def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str,
         if spec.trading_class:
             c.tradingClass = spec.trading_class
         pairs.append((p.yahoo, c))
-    # qualifyContracts 会原地填充成功合约的 conId; 失败项在返回值中可能是
-    # None (当前 ib_async) 或被直接过滤掉 (旧版本)。前者按位置取即可; 后者
-    # 若仍按位置 zip 会整体错位, 把 A 的价格写到 B 的代码上。长度不一致时
-    # 按返回对象身份过滤输入合约, 保证配对不漂移。
     try:
         qualified = ib.qualifyContracts(*[c for _, c in pairs])
     except Exception:
-        return {}
+        return []
     if len(qualified) == len(pairs):
         good = [
             (c, y) for c, (y, _) in zip(qualified, pairs) if c is not None
@@ -488,6 +505,16 @@ def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str,
             for y, c in pairs
             if id(c) in ok_ids or getattr(c, "conId", 0)
         ]
+    return good
+
+
+def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str, Quote]:
+    """一块合约的行情: qualify → reqTickers → 提价。
+
+    块内硬超时由 ib.RequestTimeout 保证 (连接时统一设置); 单块失败
+    (超时/IBKR 报错) 返回 {} 由调用方计数, 不中断其余块, 也不抛到页面。
+    """
+    good = _qualify_contract_pairs(ib, m, chunk, cfg)
     if not good:
         return {}
     try:
@@ -503,6 +530,124 @@ def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str,
         q = quote_from_ticker(y, t)
         if q:
             out[y] = q
+    return out
+
+
+def _ibkr_enabled() -> bool:
+    """settings.json 的 use_ibkr 是否开启 (用于决定 TTM 兜底要不要建连)."""
+    try:
+        from . import storage
+
+        return bool(
+            storage.load_settings(storage.SETTINGS_PATH).get("use_ibkr")
+        )
+    except Exception:  # noqa: BLE001 - 设置读失败按未启用处理
+        return False
+
+
+def fetch_dividend_yields(
+    symbols: list[str], cfg: dict | None = None
+) -> dict[str, float | None]:
+    """批量取 IBKR TTM 股息率 (百分数) → {yahoo: pct | None}.
+
+    IBKR generic tick 456 返回 ``ticker.dividends.past12Months`` (过去 12 个月
+    每股分红); 除以现价即 TTM 股息率。snapshot 模式不允许 genericTickList,
+    因此这里用流式 ``reqMktData(..., "456")`` 等 tick 59 到达后立即 cancel。
+
+    只处理 IBKR 认领的全球股票域 (A股/B股/北交所/加密/指数跳过)。返回字典
+    包含已请求的代码: None 表示「已请求但没拿到可用股息数据」, 由调用方继续
+    回落 EODHD 或写负缓存; 未返回的代码表示 IBKR 不可用/合约未识别, 不视为
+    确认无数据。整次兜底有总预算, 未处理完的代码留给下一轮。
+    """
+    parsed: list[ParsedSymbol] = []
+    for raw in dict.fromkeys(str(s).strip() for s in symbols):
+        if not raw:
+            continue
+        try:
+            p = _parse_symbol(raw)
+        except ValueError:
+            continue
+        if not _claims_global(p):
+            continue
+        parsed.append(p)
+    if not parsed:
+        return {}
+
+    # 不因为 TTM 兜底而替用户新建 IBKR 连接: 已有连接 (行情/汇率刚用过)
+    # 或 settings.use_ibkr=true 时才尝试; 否则直接交给 EODHD/空值。
+    connected = False
+    if _client is not None:
+        try:
+            connected = bool(_client.isConnected())
+        except Exception:  # noqa: BLE001 - 连接对象状态异常按未连接处理
+            connected = False
+    if not connected and not _ibkr_enabled():
+        return {}
+
+    cfg = cfg or load_config()
+    ib = _get_client(cfg)
+    if ib is None:
+        return {}
+    m = _ib_module()
+
+    out: dict[str, float | None] = {}
+    deadline = time.time() + _IBKR_DIV_BUDGET
+    for start in range(0, len(parsed), _IBKR_DIV_CHUNK):
+        if time.time() >= deadline:
+            break
+        chunk = parsed[start : start + _IBKR_DIV_CHUNK]
+        good = _qualify_contract_pairs(ib, m, chunk, cfg)
+        if not good:
+            continue
+
+        tickers: list[tuple[str, object, object]] = []
+        for contract, yahoo in good:
+            try:
+                ticker = ib.reqMktData(contract, "456", False, False, [])
+            except Exception:  # noqa: BLE001 - 单合约失败跳过
+                continue
+            tickers.append((yahoo, contract, ticker))
+        if not tickers:
+            continue
+
+        # 等 tick 59; 未订阅/无股息数据的合约不会发该 tick, 到点后按 None 处理
+        end = min(deadline, time.time() + _IBKR_DIV_TIMEOUT)
+        while time.time() < end:
+            if all(
+                getattr(t, "dividends", None) is not None
+                for _, _, t in tickers
+            ):
+                break
+            try:
+                ib.waitOnUpdate(timeout=max(0.05, min(0.5, end - time.time())))
+            except Exception:  # noqa: BLE001 - 超时/连接抖动按本轮无数据处理
+                break
+
+        for yahoo, contract, ticker in tickers:
+            try:
+                dividends = getattr(ticker, "dividends", None)
+                if dividends is None:
+                    # 已订阅但没等到 tick: 记为确认无数据, 避免每次 rerun 都
+                    # 重新等满超时 (行情订阅/权限问题同样落这里)
+                    out[yahoo] = None
+                    continue
+                past = _f(getattr(dividends, "past12Months", None))
+                q = quote_from_ticker(yahoo, ticker)
+                price = q.price if q is not None else _f(getattr(ticker, "last", None))
+                if (
+                    past is None
+                    or past < 0
+                    or price is None
+                    or price <= 0
+                ):
+                    out[yahoo] = None
+                    continue
+                out[yahoo] = past / price * 100.0
+            finally:
+                try:
+                    ib.cancelMktData(contract)
+                except Exception:  # noqa: BLE001 - 清理失败不影响结果
+                    pass
     return out
 
 

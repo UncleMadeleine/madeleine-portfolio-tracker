@@ -27,7 +27,12 @@ from ._common import (
 )
 
 # 指标基准 → 中文标签 (md 表 / 触发汇总)
-_METRIC_LABELS = {"price": "现价", "pb": "市净率", "mcap": "市值"}
+_METRIC_LABELS = {
+    "price": "现价",
+    "pb": "市净率",
+    "mcap": "市值",
+    "dividend_yield": "TTM 股息率",
+}
 # 大数字友好格式: 亿/万亿缩写, 仅市值基准的阈值列用 (现价是每股价, 不套用)
 _METRIC_CELL_COLS = ("upper_1", "upper_2", "lower_1", "lower_2")
 
@@ -40,6 +45,8 @@ def _metric_base_text(r: dict) -> str:
         return f"PB {bv:.2f}"
     if metric == "mcap" and bv is not None:
         return _fmt_mcap(bv)
+    if metric == "dividend_yield" and bv is not None:
+        return f"TTM 股息率 {bv:.2f}%"
     return f"现价 {r['price']:,.2f} {r['currency']}"
 
 

@@ -544,7 +544,7 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
       - quotes / fundamentals / series_cache(shares_full* / em_value:*) /
         calendar_cache(g:*)
       - ohlc_cache (键可能是 ``SYMBOL|源签名``)
-      - json_cache (valuation_snapshot:* / filings:*)
+      - json_cache (valuation_snapshot:* / filings:* / ttm_yield_fallback:*)
 
     保守保留:
       - 指数缓存 (``index:IX.*``) 与批量日历键 (``cn:*``): 不属于持仓/自选域
@@ -609,7 +609,11 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
             json_orph = []
             for (key,) in _collect("SELECT key FROM json_cache"):
                 prefix, sep, sym = str(key).partition(":")
-                if prefix not in ("valuation_snapshot", "filings") or not sep:
+                if (
+                    prefix
+                    not in ("valuation_snapshot", "filings", "ttm_yield_fallback")
+                    or not sep
+                ):
                     continue
                 if not _keep(sym):
                     json_orph.append(str(key))
@@ -890,7 +894,11 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                     bad = True
                 if not bad:
                     prefix, sep, sym = key.partition(":")
-                    if prefix in ("valuation_snapshot", "filings") and sep:
+                    if (
+                        prefix
+                        in ("valuation_snapshot", "filings", "ttm_yield_fallback")
+                        and sep
+                    ):
                         bad = sym not in scope
                 if bad:
                     json_bad.append(key)

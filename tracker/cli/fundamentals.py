@@ -85,7 +85,8 @@ def _print_snapshot(row: dict) -> None:
         f"  PE(TTM) {_fmt_ratio(snap['pe_ttm'])}"
         f"{pe_dyn}"
         f" · PB {_fmt_ratio(snap['pb'])}"
-        f" · 股息率 {_fmt_pct(snap['dividend_yield_pct'])}"
+        f" · 股息率(TTM) {_fmt_pct(snap['dividend_yield_ttm_pct'])}"
+        f" · 股息率(前瞻) {_fmt_pct(snap['dividend_yield_pct'])}"
         f" · 5 年平均股息率 {_fmt_pct(snap['dividend_yield_5y_avg_pct'])}"
     )
     print(
@@ -131,9 +132,12 @@ def cmd_fundamentals(args) -> None:
             # 并返回规范 Yahoo 代码 (与估值页同一入口)。
             symbol = valuation.normalize_stock_input(raw)
             row["symbol"] = symbol
-            row["snapshot"] = _snapshot_dict(
-                valuation.fetch_snapshot(symbol, refresh=args.refresh)
+            snap = valuation.fetch_snapshot(symbol, refresh=args.refresh)
+            # 东财快照没有 TTM 股息率: 走长桥/EODHD 兜底链补齐
+            snap = valuation.fill_ttm_yield(
+                symbol, snap, refresh=args.refresh
             )
+            row["snapshot"] = _snapshot_dict(snap)
         except Exception as e:  # noqa: BLE001 - 单票失败不阻断其它代码
             row["error"] = str(e)
             results.append(row)

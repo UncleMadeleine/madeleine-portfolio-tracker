@@ -320,11 +320,13 @@ def coverage(now: float | None = None) -> dict:
                  "currency": p.currency},
             )
             item["watchlist"] = True
-            # 只有 PB/市值阈值条目需要估值快照; 纯价格自选不预取/不报缺口
+            # 只有 PB/市值/TTM 股息率阈值条目需要估值快照; 纯价格自选不预取/不报缺口
             if (
-                e.get("metric") in ("pb", "mcap")
+                e.get("metric") in ("pb", "mcap", "dividend_yield")
                 or e.get("pb") is not None
                 or e.get("mcap") is not None
+                or e.get("dividend_yield") is not None
+                or e.get("dividend_yield_ttm") is not None
             ):
                 item["needs_fundamentals"] = True
     except Exception as e:  # noqa: BLE001
@@ -434,7 +436,7 @@ def coverage(now: float | None = None) -> dict:
             fund["filings_stale"] += 1
 
         # 估值快照：持仓缺了会影响「贵不贵」的判断, 算缺口; 自选只对
-        # PB/市值阈值条目报「已过期」, 纯价格自选不预取也不算噪音。
+        # PB/市值/TTM 股息率阈值条目报「已过期」, 纯价格自选不预取也不算噪音。
         f_reasons = []
         if meta["holding"]:
             if s_age is None:

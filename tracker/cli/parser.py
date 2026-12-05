@@ -131,6 +131,15 @@ def _add_snapshot_parser(sub: argparse.ArgumentParser) -> None:
     _add_crypto_source_arg(p_snap)
     _add_json_arg(p_snap, "输出 JSON")
     p_snap.add_argument(
+        "--yield",
+        dest="yield_ttm",
+        action="store_true",
+        help=(
+            "自选表附带 TTM 股息率列 "
+            "(源顺序沿用「实时行情」链, 6h 缓存)"
+        ),
+    )
+    p_snap.add_argument(
         "--save",
         action="store_true",
         help="同时把本次快照写入历史净值 (同一天重复保存覆盖)",
@@ -291,6 +300,8 @@ def _add_watchlist_parser(sub: argparse.ArgumentParser) -> None:
             "  tracker watchlist add 600519.SS --list 白酒 --lower1 1500\n"
             "  tracker watchlist add 600036.SS --metric pb --upper1 1.2 --lower1 0.8\n"
             "  tracker watchlist add AAPL --metric mcap --upper1 4000000000000\n"
+            "  tracker watchlist add 601398.SS --metric dividend_yield --lower1 4\n"
+            "  tracker watchlist list --yield            # 附带 TTM 股息率列\n"
             "  tracker watchlist add AAPL --clear-upper2 --clear-lower2  # 清空阈值\n"
             "  tracker watchlist remove AAPL --list 科技       # 仅从「科技」列表移除\n"
             "  tracker watchlist import-longport --dry-run     # 预览长桥自选导入\n"
@@ -331,9 +342,12 @@ def _add_watchlist_parser(sub: argparse.ArgumentParser) -> None:
         )
     p_w.add_argument(
         "--metric",
-        choices=["price", "pb", "mcap"],
+        choices=["price", "pb", "mcap", "dividend_yield"],
         default=None,
-        help="阈值基准指标: price=现价 (默认) / pb=市净率 / mcap=总市值",
+        help=(
+            "阈值基准指标: price=现价 (默认) / pb=市净率 / mcap=总市值 / "
+            "dividend_yield=TTM 股息率 (阈值按百分数, 如 4.5)"
+        ),
     )
     p_w.add_argument("--name", help="显示名称 (如 苹果); 不填则沿用行情返回的名称")
     p_w.add_argument("--note", help="备注")
@@ -353,6 +367,15 @@ def _add_watchlist_parser(sub: argparse.ArgumentParser) -> None:
     _add_json_arg(p_w, "输出 JSON")
     p_w.add_argument(
         "--no-quotes", action="store_true", help="list 时不拉行情, 仅展示配置"
+    )
+    p_w.add_argument(
+        "--yield",
+        dest="yield_ttm",
+        action="store_true",
+        help=(
+            "list 时附带 TTM 股息率列 "
+            "(源顺序沿用「实时行情」链, 6h 缓存)"
+        ),
     )
     p_w.set_defaults(func=_cmd(".watchlist", "cmd_watchlist"))
 

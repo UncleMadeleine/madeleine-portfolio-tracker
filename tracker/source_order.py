@@ -20,6 +20,8 @@
   避免新增数据源后旧配置永远用不到它。
 - IBKR/长桥也参与排序; ``use_ibkr`` / ``use_longport`` 开关只决定是否启用,
   EODHD 还受 ``quotes=off`` / token 约束。
+- TTM 股息率不单独配置: 直接复用 **quote** 链的顺序, 只保留能提供股息率的源
+  (yfinance/longport/ibkr/eodhd); 东财/新浪等无股息率字段的源自动跳过。
 - 空/缺失 = 沿用历史默认链, 保证老配置零改动.
 - 大小写、``gate.io``/``yahoo``、旧 ID ``akshare``/``sina`` 等别名在读取时归一
   (``akshare`` → ``akshare_em``, ``sina`` → ``akshare_sina``).

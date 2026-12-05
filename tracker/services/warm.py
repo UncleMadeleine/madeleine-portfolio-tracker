@@ -805,9 +805,9 @@ VALUATION_WARM_WORKERS = 3
 
 
 def warm_valuation_once(*, portfolio_path=None, extra_symbols=()) -> dict:
-    """预热持仓 + PB/市值自选的估值快照 (基本面页/阈值提醒用).
+    """预热持仓 + PB/市值/TTM 股息率自选的估值快照 (基本面页/阈值提醒用).
 
-    只覆盖真正用到估值指标的标的: 6 只持仓 + 9 只 PB/市值自选, 不把 700 只
+    只覆盖真正用到估值指标的标的: 持仓 + PB/市值/股息率阈值自选, 不把 700 只
     纯价格自选全预取。快照 6h 磁盘缓存, 5 分钟一轮行情保温只读盘; 首次/
     过期才回源。
     """
@@ -817,9 +817,11 @@ def warm_valuation_once(*, portfolio_path=None, extra_symbols=()) -> dict:
         e
         for e in (watch.get("watchlist") or [])
         if (
-            e.get("metric") in ("pb", "mcap")
+            e.get("metric") in ("pb", "mcap", "dividend_yield")
             or e.get("pb") is not None
             or e.get("mcap") is not None
+            or e.get("dividend_yield") is not None
+            or e.get("dividend_yield_ttm") is not None
         )
     ]
     rows = [*holdings, *watch_rows, *({"symbol": s} for s in extra_symbols)]
@@ -836,11 +838,26 @@ def warm_valuation_once(*, portfolio_path=None, extra_symbols=()) -> dict:
     if not symbols:
         return {"symbols": [], "ok": 0, "errors": {}, "skipped": True}
 
+    # 股息率条目还要预热兜底链 (源顺序沿用 settings.source_order.<domain>.quote)
+    yield_symbols = set(
+        _symbols_from_rows(
+            [
+                e
+                for e in watch_rows
+                if e.get("metric") == "dividend_yield"
+                or e.get("dividend_yield") is not None
+                or e.get("dividend_yield_ttm") is not None
+            ]
+        )
+    )
+
     from .. import valuation
 
     def _one(sym: str) -> tuple[str, str | None]:
         try:
-            valuation.fetch_snapshot(sym)
+            snap = valuation.fetch_snapshot(sym)
+            if sym in yield_symbols:
+                valuation.fill_ttm_yield(sym, snap)
         except Exception as e:  # noqa: BLE001 - 单只失败不拖垮其它持仓
             return sym, str(e) or type(e).__name__
         return sym, None

@@ -63,7 +63,8 @@ def test_text_snapshot_and_refresh(monkeypatch, capsys):
 
     assert "PE(TTM) 33.15" in cap.out
     assert "PB 60.72" in cap.out
-    assert "股息率 0.34%" in cap.out
+    assert "股息率(前瞻) 0.34%" in cap.out
+    assert "股息率(TTM)" in cap.out
     assert "总市值 5.00万亿 USD" in cap.out
     assert seen["refresh"] is True
 

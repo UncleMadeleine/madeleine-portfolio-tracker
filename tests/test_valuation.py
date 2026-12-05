@@ -14,13 +14,36 @@ def _recent_days(n: int = 30) -> pd.DatetimeIndex:
     return pd.date_range(end=end, periods=n, freq="D")
 
 
+def _mock_ttm_chain(monkeypatch, fetchers, chain=()):
+    """把 TTM 源链缩成测试指定的顺序; 禁用缓存/真实网络."""
+    monkeypatch.setattr(
+        valuation, "_read_ttm_fallback", lambda symbol: valuation._MISSING
+    )
+    monkeypatch.setattr(
+        valuation, "_write_ttm_fallback", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(
+        valuation,
+        "_dividend_chain",
+        lambda domain: list(chain) or ["yfinance", "longport", "ibkr", "eodhd"],
+    )
+    wrapped = {
+        source: (
+            lambda symbols, _fn=fn, **kwargs: _fn(symbols)
+        )
+        for source, fn in fetchers.items()
+    }
+    monkeypatch.setattr(valuation, "_TTM_SOURCE_FETCHERS", wrapped)
+
+
 class TestSnapshot:
     def test_normalizes_metric_units_and_negative_values(self):
         data = {
             "pe_ratio": 8.4,
             "forward_pe": -2.0,
             "price_to_book": 0.0,
-            "dividend_yield": 3.68,  # yfinance 已是百分数
+            "dividend_yield": 3.68,  # yfinance 前瞻口径, 已是百分数
+            "dividend_yield_ttm": 3.42,  # yahoo_data 已归一成百分数
             "dividend_yield_5y_avg": 0.0529,  # yahoo_data 统一输出小数比例
             "payout_ratio": 0.2955,
             "eps_ttm": 1.05,
@@ -33,6 +56,7 @@ class TestSnapshot:
         assert snap.forward_pe is None  # 负 PE 无意义
         assert snap.pb is None  # 0/负 PB 无意义
         assert snap.dividend_yield_pct == pytest.approx(3.68)
+        assert snap.dividend_yield_ttm_pct == pytest.approx(3.42)
         assert snap.dividend_yield_5y_avg_pct == pytest.approx(5.29)
         assert snap.payout_ratio_pct == pytest.approx(29.55)
         assert snap.book_value == pytest.approx(11.2)
@@ -104,6 +128,7 @@ class TestSnapshot:
                 "forward_pe": 30.77,
                 "price_to_book": 60.72,
                 "dividend_yield": 0.0034,
+                "dividend_yield_ttm": 0.0034,
                 "payout_ratio": 0.127,
                 "eps_ttm": 6.6,
                 "book_value": 7.36,
@@ -117,7 +142,156 @@ class TestSnapshot:
         assert snap.pe_ttm == pytest.approx(33.15)
         assert snap.pb == pytest.approx(60.72)
         assert snap.dividend_yield_pct == pytest.approx(0.34)
+        assert snap.dividend_yield_ttm_pct == pytest.approx(0.34)
         assert snap.payout_ratio_pct == pytest.approx(12.7)
+
+    def test_dividend_chain_reuses_quote_order_and_filters_sources(
+        self, monkeypatch
+    ):
+        """不新增配置: 股息率链 = 现有 quote 链过滤掉无股息率的源."""
+        from tracker import eodhd
+        from tracker import source_order as so
+
+        calls = []
+
+        def display_order(domain, channel, **kwargs):
+            calls.append((domain, channel, kwargs.get("eodhd_quotes")))
+            return [
+                "akshare_em",
+                "ibkr",
+                "yfinance",
+                "longport",
+                "eodhd",
+                "akshare_sina",
+            ]
+
+        monkeypatch.setattr(so, "display_order", display_order)
+        monkeypatch.setattr(
+            eodhd, "load_config", lambda: {"quotes": "fallback", "priority": "primary"}
+        )
+        monkeypatch.setattr(eodhd, "available", lambda cfg=None: True)
+        assert valuation._dividend_chain("global") == [
+            "ibkr",
+            "yfinance",
+            "longport",
+            "eodhd",
+        ]
+        assert calls == [("global", "quote", "fallback")]
+
+    def test_fetch_dividend_yields_batch_returns_ttm_and_skips_failures(
+        self, monkeypatch
+    ):
+        _mock_ttm_chain(
+            monkeypatch,
+            {
+                # BAD 不在返回字典里 = Yahoo 请求失败, 不写负缓存
+                "yfinance": lambda symbols: {"AAPL": 0.55, "MSFT": None}
+            },
+            chain=("yfinance",),
+        )
+        out = valuation.fetch_dividend_yields(["AAPL", "MSFT", "BAD", "AAPL"])
+        assert out == {"AAPL": 0.55, "MSFT": None, "BAD": None}
+
+    def test_fetch_dividend_yields_falls_back_to_longport(self, monkeypatch):
+        """yfinance 无 TTM → 长桥 DividendRatioTtm 兜底."""
+        _mock_ttm_chain(
+            monkeypatch,
+            {
+                "yfinance": lambda symbols: {s: None for s in symbols},
+                "longport": lambda symbols: {s: 3.52 for s in symbols},
+            },
+            chain=("yfinance", "longport"),
+        )
+        out = valuation.fetch_dividend_yields(["601398.SS"])
+        assert out == {"601398.SS": 3.52}
+
+    def test_fetch_dividend_yields_falls_back_to_ibkr(self, monkeypatch):
+        """长桥不可用时, 全球股票在 EODHD 之前先试 IBKR generic tick 456."""
+        _mock_ttm_chain(
+            monkeypatch,
+            {
+                "yfinance": lambda symbols: {s: None for s in symbols},
+                "longport": lambda symbols: {},
+                "ibkr": lambda symbols: {s: 0.42 for s in symbols},
+                "eodhd": lambda symbols: pytest.fail(
+                    "IBKR 有值后不应再打 EODHD"
+                ),
+            },
+        )
+        out = valuation.fetch_dividend_yields(["AAPL"])
+        assert out["AAPL"] == pytest.approx(0.42)
+
+    def test_fetch_dividend_yields_falls_back_to_eodhd_for_global(
+        self, monkeypatch
+    ):
+        """美股 yfinance/长桥/IBKR 都无 TTM → EODHD 兜底."""
+        _mock_ttm_chain(
+            monkeypatch,
+            {
+                "yfinance": lambda symbols: {s: None for s in symbols},
+                "longport": lambda symbols: {},
+                "ibkr": lambda symbols: {},
+                "eodhd": lambda symbols: {s: 0.34 for s in symbols},
+            },
+        )
+        out = valuation.fetch_dividend_yields(["AAPL"])
+        assert out["AAPL"] == pytest.approx(0.34)
+
+    def test_fetch_dividend_yields_does_not_send_a_share_to_eodhd(
+        self, monkeypatch
+    ):
+        """A股链默认只有 yfinance/长桥, 不会落到 EODHD."""
+        _mock_ttm_chain(
+            monkeypatch,
+            {
+                "yfinance": lambda symbols: {s: None for s in symbols},
+                "longport": lambda symbols: {s: None for s in symbols},
+                "eodhd": lambda symbols: pytest.fail("A股不应走 EODHD"),
+            },
+            chain=("yfinance", "longport"),
+        )
+        out = valuation.fetch_dividend_yields(["601398.SS"])
+        assert out == {"601398.SS": None}
+
+    def test_fetch_dividend_yields_uses_cached_negative_result(
+        self, monkeypatch
+    ):
+        """兜底源已确认无数据时, 6h 内不再重复请求长桥/EODHD."""
+        monkeypatch.setattr(
+            valuation, "_read_ttm_fallback", lambda symbol: None
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_TTM_SOURCE_FETCHERS",
+            {
+                "yfinance": lambda symbols: pytest.fail(
+                    "cached None should not retry"
+                )
+            },
+        )
+        out = valuation.fetch_dividend_yields(["AAPL"])
+        assert out == {"AAPL": None}
+
+    def test_fill_ttm_yield_reuses_fallback_chain(self, monkeypatch):
+        from tracker.valuation import ValuationSnapshot
+
+        snap = ValuationSnapshot(
+            symbol="601398.SS",
+            market_label="A股",
+            currency="CNY",
+            source="akshare_em",
+            dividend_yield_ttm_pct=None,
+        )
+        seen = {}
+
+        def fake(symbols, *, refresh=False, skip_sources=None):
+            seen["skip"] = skip_sources
+            return {"601398.SS": 3.52}
+
+        monkeypatch.setattr(valuation, "_fallback_ttm_yields", fake)
+        filled = valuation.fill_ttm_yield("601398.SS", snap)
+        assert filled.dividend_yield_ttm_pct == pytest.approx(3.52)
+        assert seen["skip"] == {"yfinance"}
 
     def test_snapshot_does_not_call_eodhd_when_yfinance_works(self, monkeypatch):
         import tracker.eodhd as eodhd

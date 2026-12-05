@@ -19,12 +19,14 @@ from ..providers.base import Quote
 from ..storage import dedupe_watch_entries, parse_lists, normalize_watch_entry
 from ..symbols import parse
 from ..rules import (
+    METRIC_DIVIDEND_YIELD,
     METRIC_MCAP,
     METRIC_PB,
     STATUS_NO_DATA,
     STATUS_RANK,
     STATUS_WITHIN,
     entry_book_value,
+    entry_dividend_yield,
     entry_market_cap,
     evaluate_thresholds,
     metric_for_entry,
@@ -86,16 +88,23 @@ def _note_str(v) -> str:
 
 
 def build_watchlist_view(
-    entries, quotes: dict[str, Quote]
+    entries, quotes: dict[str, Quote], *, include_yield: bool = False
 ) -> tuple[pd.DataFrame, list[str]]:
     """条目 + 行情 → 视图.
 
     metric 决定基准值: price=现价 (默认), pb=现价/每股净资产, mcap=总市值
-    (当地货币)。基本面条目的数据优先级: 条目手写 (离线可用) > 行情自带
-    (长桥/akshare 实时口径) > fundamentals 数据源 (yfinance, 磁盘缓存 6h);
-    该优先级与有无阈值无关 (仅跟踪条目同样按此取值并回落 BVPS/市值列)。
-    指标缺失时 (crypto/无数据源) 不判状态, 记 issue 并保留配置列, 阈值列留空。
+    (当地货币), dividend_yield=TTM 股息率 (百分数)。基本面条目的数据优先级:
+    条目手写 (离线可用) > 行情自带 (长桥/akshare 实时口径) > fundamentals
+    数据源 (yfinance, 磁盘缓存 6h); 该优先级与有无阈值无关 (仅跟踪条目同样
+    按此取值并回落 BVPS/市值列)。指标缺失时 (crypto/无数据源) 不判状态,
+    记 issue 并保留配置列, 阈值列留空。
+
      fundamentals 拉取只发生在带阈值的 pb/mcap 条目上 (不为观察条目发请求)。
+     TTM 股息率来自 valuation.fetch_dividend_yields (与「基本面」页同源,
+     源顺序沿用 settings.source_order.<domain>.quote (无股息率的源自动跳过), 6h 缓存):
+     默认只为 ``metric=dividend_yield`` 的条目取数; 传
+     ``include_yield=True`` 时才给整张自选表补 ``dividend_yield_ttm_pct`` 列
+     (CLI ``--yield`` / 页面勾选), 避免默认给几百只观察条目发基本面请求。
     """
     rows: list[dict] = []
     issues: list[str] = []
@@ -106,6 +115,34 @@ def build_watchlist_view(
         for ne in (normalize_watch_entry(dict(e)) for e in entries)
         if str(ne.get("symbol", "")).strip()
     ]
+    # TTM 股息率列 / 阈值: 先批量取数 (与「基本面」页同源, 6h 缓存)。
+    # 只为真正需要的代码发请求: metric=dividend_yield 的条目始终取;
+    # include_yield=True 时才给全部合法代码补展示列; 条目手写值优先, 不取数。
+    need_yield_column = include_yield or any(
+        metric_for_entry(ne) == METRIC_DIVIDEND_YIELD for ne in norm_entries
+    )
+    yield_symbols: list[str] = []
+    for ne in norm_entries:
+        if not (include_yield or metric_for_entry(ne) == METRIC_DIVIDEND_YIELD):
+            continue
+        if entry_dividend_yield(ne) is not None:
+            continue
+        raw = str(ne.get("symbol", "")).strip()
+        try:
+            symbol = parse(raw).yahoo
+        except ValueError:
+            continue
+        # 行情都缺失的行主表会标「无数据」, 没必要再为它发基本面请求
+        if symbol in quotes and symbol not in yield_symbols:
+            yield_symbols.append(symbol)
+    dividend_yields: dict[str, float | None] = {}
+    if yield_symbols:
+        from .. import valuation
+
+        try:
+            dividend_yields = valuation.fetch_dividend_yields(yield_symbols)
+        except Exception:  # noqa: BLE001 - 股息率失败不阻断自选主流程
+            dividend_yields = {}
     # 基本面兜底 (PB→BVPS / mcap→总市值): 只收集真正需要的代码, 按指标分桶,
     # 无阈值仅跟踪的条目不在此列 (不为观察条目发基本面请求)
     fund_syms = {
@@ -171,6 +208,11 @@ def build_watchlist_view(
                     "change_pct": None,
                     "status": STATUS_NO_DATA,
                     "note": _note_str(e.get("note")),
+                    **(
+                        {"dividend_yield_ttm_pct": None}
+                        if need_yield_column
+                        else {}
+                    ),
                 }
             )
             continue
@@ -200,6 +242,11 @@ def build_watchlist_view(
                     **thresholds,
                     "status": STATUS_NO_DATA,
                     "note": _note_str(e.get("note")),
+                    **(
+                        {"dividend_yield_ttm_pct": None}
+                        if need_yield_column
+                        else {}
+                    ),
                 }
             )
             continue
@@ -207,6 +254,14 @@ def build_watchlist_view(
         base_value = None
         effective_bv = None
         effective_mcap = None
+        effective_yield = None
+        if include_yield or metric == METRIC_DIVIDEND_YIELD:
+            dy = entry_dividend_yield(e)
+            if dy is None:
+                dy = dividend_yields.get(p.yahoo)
+            # 0 是有效值 (不分红), 只排除负值/NaN
+            if dy is not None and math.isfinite(dy) and dy >= 0:
+                effective_yield = dy
         if metric == METRIC_PB:
             # BVPS 优先级: 条目手写 (离线可用) > 行情自带 (akshare 东财实时
             # 口径, 最准) > fundamentals 数据源 (yfinance 财报, 磁盘缓存 6h)。
@@ -241,6 +296,11 @@ def build_watchlist_view(
             )
             if base_value is None and has_thresholds:
                 issues.append(f"{p.yahoo}: 市值缺失 (无总市值数据)")
+        elif metric == METRIC_DIVIDEND_YIELD:
+            # TTM 股息率: 手写值/估值快照数据源, 单位百分数
+            base_value = effective_yield
+            if base_value is None and has_thresholds:
+                issues.append(f"{p.yahoo}: TTM 股息率缺失 (无分红数据)")
         else:
             # price 基准: 直接取行情现值
             base_value = metric_value_for_quote(metric, q)
@@ -270,12 +330,16 @@ def build_watchlist_view(
             "note": _note_str(e.get("note")),
             **dist,
         }
+        if need_yield_column:
+            row["dividend_yield_ttm_pct"] = effective_yield
         if metric == METRIC_PB:
             # book_value 列 = 实际参与计算的 BVPS (手写/行情自带/数据源), 而非缓存值
             row["book_value"] = effective_bv
             row["base_value"] = base_value
         elif metric == METRIC_MCAP:
             row["market_cap"] = effective_mcap
+            row["base_value"] = base_value
+        elif metric == METRIC_DIVIDEND_YIELD:
             row["base_value"] = base_value
         rows.append(row)
     df = pd.DataFrame(rows)
@@ -319,6 +383,7 @@ def fetch_watchlist_view(
     use_longport: bool = False,
     crypto_source: str = "auto",
     source_strict: bool = False,
+    include_yield: bool = False,
 ) -> tuple[pd.DataFrame, list[str]]:
     """用例: 取数 (providers) → 阈值规则 → 视图. watchlist list / report 复用."""
     symbols = [str(e["symbol"]) for e in entries]
@@ -330,7 +395,9 @@ def fetch_watchlist_view(
         crypto_source=crypto_source,
         source_strict=source_strict,
     )
-    wview, wissues = build_watchlist_view(entries, quotes)
+    wview, wissues = build_watchlist_view(
+        entries, quotes, include_yield=include_yield
+    )
     # 无法解析的代码会在取数层 (errors) 与视图层 (wissues) 各记一次,
     # 拼接前按出现顺序去重, 避免同一问题重复打扰
     issues = list(

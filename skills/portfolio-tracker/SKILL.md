@@ -36,12 +36,12 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 
 | 子命令 | 作用 | 常用示例 |
 |---|---|---|
-| `snapshot` | 持仓+自选快照(含阈值提醒) | `snapshot --json`, `snapshot --base USD`, `snapshot --watchlist 科技`, `snapshot --save` (同时落历史净值) |
+| `snapshot` | 持仓+自选快照(含阈值提醒) | `snapshot --json`, `snapshot --base USD`, `snapshot --watchlist 科技`, `snapshot --yield` (自选附带 TTM 股息率列), `snapshot --save` (同时落历史净值) |
 | `nav` | 历史净值 (读取/保存/回填) | `nav`, `nav --days 30 --json`, `nav --save`, `nav --backfill --days 365`, `nav --backfill --dry-run` |
 | `wallet-nav` | 钱包历史净值 (链上转账回放) | `wallet-nav eth 0x... --days 90`, `wallet-nav tron T... --base CNY --json`, `wallet-nav solana H... --max-assets 20` |
 | `quote` | 实时行情 | `quote AAPL 600519.SS`, `quote AAPL --refresh` (跳过 5min 磁盘/负缓存) |
 | `fundamentals` | 基本面: 估值快照 / 历史 PE·PB / 最新财报链接 | `fundamentals 601398.SS`, `fundamentals AAPL --filings --json`, `fundamentals 0700.HK --history pe --months 60` |
-| `watchlist` | 自选管理 list/add/remove/triggered/import-longport | `watchlist list`, `watchlist triggered` (只输出到达阈值的自选), `watchlist triggered --json`, `watchlist add TSLA --list 科技 --upper1 420`, `watchlist import-longport --dry-run` (长桥自选导入, 分组→列表, 代码归一) |
+| `watchlist` | 自选管理 list/add/remove/triggered/import-longport | `watchlist list`, `watchlist list --yield` (附带 TTM 股息率列), `watchlist triggered` (只输出到达阈值的自选), `watchlist triggered --json`, `watchlist add TSLA --list 科技 --upper1 420`, `watchlist add 601398.SS --metric dividend_yield --lower1 4`, `watchlist import-longport --dry-run` (长桥自选导入, 分组→列表, 代码归一) |
 | `portfolio` | 持仓管理 list/add/remove/set-base | `portfolio list`, `portfolio add AAPL --quantity 10 --avg-cost 180`, `portfolio set-base USD` |
 | `fx` | 汇率 | `fx USD CNY` |
 | `history` | 历史价格 | `history AAPL --months 12` |
@@ -115,11 +115,14 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 | crypto | **Binance API** → Gate.io 现货 → Hyperliquid 永续(仅USD系) → yfinance (偏好 `crypto_source`/`--crypto-source`) | **Binance klines** → Gate.io → Hyperliquid → yfinance |
 | index | — (指数无实时行情, 不参与持仓聚合) | 中国指数 **akshare 优先** → yfinance; 美股 SPX/NDX/DJI 有新浪兜底; 水泥网 (CEMPI 等) / 商品期货主力连续 (`IX.AU` 黄金 `IX.AG` 白银 `IX.JD` 鸡蛋 `IX.M` 豆粕 `IX.A` 豆一 `IX.B` 豆二 `IX.LH` 生猪 `IX.LC` 碳酸锂) / Cameco 铀价 (`IX.URANIUM` 现货 `IX.URANIUM_LT` 长协, 月K) / 恒生官网 (IX.HSAHP) 为专属源无兜底 |
 
-逐代码源链可在设置页「数据源 → 回退顺序」按 provider / 行情或历史拖动编辑
+逐代码源链可在设置页「数据源 → 回退顺序」按 provider / 行情 / 历史拖动编辑
 （自动保存到 `settings.json` 的 `source_order`，也支持 ↑/↓ 与 Alt/Ctrl+↑/↓）。
 列表从上到下即优先级，手写配置里未列出的源自动补到末尾；空 `{}` = 沿用上表默认链。
 IBKR / 长桥也在列表里参与排序；`use_ibkr` / `use_longport` 开关只控制是否启用，
 位置决定优先级（排在前面先命中，排在 yfinance 后面只为 leftovers 兜底）。
+TTM 股息率不单独配置：直接复用 quote 链顺序，只保留能提供股息率的源
+（默认 global: ibkr→longport→yfinance→eodhd；cn: longport→yfinance，但以用户 quote 顺序为准）；
+东财/新浪无股息率，自动跳过。
 
 **A股/港股实时行情 (akshare 源) 的实现细节**: 走东财 push2 `stock/get` **单代码**接口
 (secid 市场段: `.SS`=1 / `.SZ`/`.BJ`=0 / `.HK`=116+5位码), 一个请求拿齐
@@ -175,9 +178,15 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
     {"symbol": "TSLA", "lists": ["科技", "美股"], "upper_1": 420, "upper_2": 450,
      "lower_1": 280, "lower_2": 250, "note": "两级提醒", "type": "global"},
     {"symbol": "600036.SS", "lists": ["银行"], "metric": "pb", "upper_1": 1.2, "lower_1": 0.8},
-    {"symbol": "AAPL", "lists": ["美股"], "metric": "mcap", "upper_1": 4000000000000, "note": "市值提醒"}
+    {"symbol": "AAPL", "lists": ["美股"], "metric": "mcap", "upper_1": 4000000000000, "note": "市值提醒"},
+    {"symbol": "601398.SS", "lists": ["银行"], "metric": "dividend_yield", "lower_1": 4, "note": "TTM 股息率跌破 4%"}
   ]}
   ```
+  `metric` 支持 `price`(默认) / `pb` / `mcap` / `dividend_yield`; TTM 股息率阈值按百分数
+  (4 = 4%)。整张表要看 TTM 股息率列时用 `watchlist list --yield` 或 `snapshot --yield`
+  (批量取 Yahoo trailingAnnualDividendYield; A股/港股 yfinance 失败回落东财快照时,
+  东财没有股息率 → 自动滑到长桥 DividendRatioTtm, 全球股票再试 IBKR generic tick 456,
+  最后兜底 EODHD; 6h 缓存)。
   `metric` 阈值基准: `price`=现价 (默认, 阈值按当地货币) /
   `pb`=市净率 (阈值按 PB 倍数, 每股净资产来源: 条目手写 `pb` 键 > 行情自带
   长桥/akshare > Yahoo fundamentals, 缓存 6h) / `mcap`=总市值 (阈值按当地货币
@@ -193,8 +202,9 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   `color_scheme` (cn 红涨绿跌 / intl 绿涨红跌, 默认 cn) ·
   `use_ibkr` (默认 false) · `use_longport` (默认 false) ·
   `source_order`: 各 provider 的回退顺序（含 IBKR / 长桥），例如
-  `{"global": {"quote": ["longport", "akshare_em", "yfinance", "eodhd"]}}`；未配置/空对象 = 默认链，
-  未列出的源自动补到末尾。设置页可直接拖动排序并自动保存。
+  `{"global": {"quote": ["longport", "akshare_em", "yfinance", "eodhd"]}}`；
+  TTM 股息率复用 quote 链顺序，不需要单独配置；
+  未配置/空对象 = 默认链，未列出的源自动补到末尾。设置页可直接拖动排序并自动保存。
   旧 `prefer_akshare` / `crypto_source` 仍兼容，作为未配置 `source_order` 时的快捷偏好。
   设置页切换数据源即时生效 (连进程内负缓存一起清); 直接改文件则重启 streamlit 生效。
 - `ibkr.json`: IBKR 连接参数 + 交易所映射 (数据目录下)。**从配置文件读取, 不写死在代码里**：
@@ -304,14 +314,16 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
    .venv/bin/python -m tracker.cli fx USD CNY EUR --json
    ```
 
-4. **加自选 + 设阈值** (记住用 `--list` 指定归属列表, 阈值按基准指标解释; `--metric` 可选 price/pb/mcap):
+4. **加自选 + 设阈值** (记住用 `--list` 指定归属列表, 阈值按基准指标解释; `--metric` 可选 price/pb/mcap/dividend_yield):
    ```
    .venv/bin/python -m tracker.cli watchlist add NVDA --list 科技,美股 --name 英伟达 --upper1 260 --note 关注
    .venv/bin/python -m tracker.cli watchlist add 600036.SS --metric pb --upper1 1.2 --note 银行
    .venv/bin/python -m tracker.cli watchlist add AAPL --metric mcap --upper1 4000000000000 --note 市值
+   .venv/bin/python -m tracker.cli watchlist add 601398.SS --metric dividend_yield --lower1 4 --note "TTM 股息率"
    ```
    已存在代码会合并列表/更新阈值, 不会重复。mcap 阈值按当地货币绝对金额;
-   想离线固定口径可手写条目 `mcap` 键 (覆盖行情/数据源取值)。
+   dividend_yield 阈值按百分数 (4 = 4%), 数据源为 Yahoo TTM 股息率 (EODHD 兜底);
+   想离线固定口径可手写条目 `mcap` / `dividend_yield` 键 (覆盖行情/数据源取值)。
    清空某个阈值用显式开关 (阈值必须为正数, 0/负数会被拒绝):
    ```
    .venv/bin/python -m tracker.cli watchlist add AAPL --clear-lower2

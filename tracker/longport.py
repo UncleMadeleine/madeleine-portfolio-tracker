@@ -8,6 +8,9 @@
 Quote.book_value, 供 PB 阈值提醒使用 (不依赖 yfinance fundamentals)。
 calc_indexes 失败静默跳过 (PB 提醒回落 fundamentals 链路)。
 
+TTM 股息率: ``fetch_dividend_yields`` 走 calc_indexes(DividendRatioTtm),
+供自选股息率提醒在 yfinance/东财都拿不到时兜底 (东财快照没有股息率字段)。
+
 认证两种方式 (配置文件 longport.json, 数据目录下; 模板 longport.example.json
 随包分发在 tracker/templates/):
   - oauth: OAuthBuilder 浏览器授权, token 由 SDK 持久化在
@@ -338,6 +341,16 @@ def _get_quote_ctx(cfg: dict | None = None):
             return None
 
 
+def has_context() -> bool:
+    """当前进程是否已有可用的 QuoteContext (行情链路刚用过长桥).
+
+    供 TTM 股息率兜底判断 ``use_longport`` 开关之外的「本次命令已连上长桥」
+    场景; 不建立新连接。
+    """
+    with _lock:
+        return _quote_ctx is not None
+
+
 def unavailable_reason() -> str | None:
     """最近一次连接失败原因 (TTL 内); 供调用方输出提示."""
     if _unavailable is not None and time.time() - _unavailable[1] < _UNAVAILABLE_TTL:
@@ -451,11 +464,14 @@ def _calc_index_longport(
     index_name: str,
     attr: str,
     cfg: dict | None = None,
+    *,
+    allow_zero: bool = False,
 ) -> dict[str, float | None]:
     """calc_indexes(单项指标) → {lp_symbol: 数值}; 失败/空输入返回 {}.
 
-    PB / 总市值等可选增强共用: 任何异常静默吞掉 (行情本体已到手, 不为基本面
-    拖垮取数); 只保留有限正数。
+    PB / 总市值 / TTM 股息率等可选增强共用: 任何异常静默吞掉 (行情本体已到手,
+    不为基本面拖垮取数)。默认只保留有限正数; 股息率允许 0 (不分红是有效值),
+    由 ``allow_zero=True`` 开启。
     """
     if not symbols_lp:
         return {}
@@ -479,7 +495,12 @@ def _calc_index_longport(
             value = float(getattr(r, attr, None))
         except (TypeError, ValueError):
             value = None
-        out[sym] = value if value is not None and math.isfinite(value) and value > 0 else None
+        valid = (
+            value is not None
+            and math.isfinite(value)
+            and (value >= 0 if allow_zero else value > 0)
+        )
+        out[sym] = value if valid else None
     return out
 
 
@@ -497,6 +518,57 @@ def _total_market_values_longport(
     return _calc_index_longport(
         symbols_lp, "TotalMarketValue", "total_market_value", cfg
     )
+
+
+def fetch_dividend_yields(
+    symbols: list[str], cfg: dict | None = None
+) -> dict[str, float | None]:
+    """批量取长桥 TTM 股息率 (百分数) → {yahoo: pct | None}.
+
+    使用 ``CalcIndex.DividendRatioTtm`` (``dividend_ratio_ttm``)。只返回长桥
+    覆盖且 ``calc_indexes`` 请求成功的代码 (美股/港股/沪深; B股/SG/加密/指数
+    不返回)。0 是有效值 (不分红); None 表示长桥成功响应但该标的无数据,
+    调用方可继续回落其它源。请求失败/未登录时不返回任何代码, 避免把临时故障
+    当成「确认无股息」缓存。
+    """
+    mappable: list[tuple[str, str]] = []
+    for raw in dict.fromkeys(str(s).strip() for s in symbols):
+        if not raw:
+            continue
+        try:
+            p = parse(raw)
+        except ValueError:
+            continue
+        # 与 get_quotes_longport 相同的域过滤: 这些市场长桥没有/不适合取指标
+        if (
+            p.type in ("crypto", "index")
+            or p.is_b_share
+            or p.market is Market.SG
+        ):
+            continue
+        lp = yahoo_to_longport(p.yahoo)
+        if lp:
+            mappable.append((p.yahoo, lp))
+    if not mappable:
+        return {}
+
+    out: dict[str, float | None] = {}
+    for i in range(0, len(mappable), _BATCH):
+        chunk = mappable[i : i + _BATCH]
+        values = _calc_index_longport(
+            [lp for _, lp in chunk],
+            "DividendRatioTtm",
+            "dividend_ratio_ttm",
+            cfg,
+            allow_zero=True,
+        )
+        if not values:
+            # 整块失败 (未登录/限流/网络): 不缓存, 让调用方回落其它源
+            continue
+        for sym, lp in chunk:
+            if lp in values:
+                out[sym] = values[lp]
+    return out
 
 
 def static_names_longport(

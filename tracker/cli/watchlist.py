@@ -175,7 +175,9 @@ def _load_watch_view(args):
         crypto_source=getattr(args, "crypto_source", "auto"),
         source_strict=_source_strict(args),
     )
-    wview, wissues = build_watchlist_view(entries, quotes)
+    wview, wissues = build_watchlist_view(
+        entries, quotes, include_yield=bool(getattr(args, "yield_ttm", False))
+    )
     trig = triggered_entries(wview)
     # 与 fetch_watchlist_view 一致: 取数层与视图层可能对同一无法解析的代码
     # 各记一次错, 按出现顺序去重
@@ -194,6 +196,8 @@ def _print_trigger_lines(trig: pd.DataFrame) -> None:
             base = f"PB {bv:,.2f}"
         elif metric == "mcap" and bv is not None and pd.notna(bv):
             base = f"市值 {bv:,.0f} {r['currency']}"
+        elif metric == "dividend_yield" and bv is not None and pd.notna(bv):
+            base = f"TTM 股息率 {bv:.2f}%"
         else:
             base = f"现价 {r['price']:,.2f} {r['currency']}"
         print(f"  {r['symbol']} {r['status']} {base}")
@@ -286,6 +290,7 @@ def watchlist_list(args) -> None:
                 "price",
                 "change_pct",
                 "base_value",
+                "dividend_yield_ttm_pct",
                 "status",
                 "upper_1",
                 "upper_2",

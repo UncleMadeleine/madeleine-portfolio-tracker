@@ -142,6 +142,27 @@ def _finite(value: object) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _ttm_dividend_yield_pct(data: dict) -> float | None:
+    """Yahoo info → TTM 股息率 (百分数); 无可靠字段返回 None.
+
+    ``dividendYield`` 是前瞻年化口径 (年度分红率 ÷ 现价), 不能冒充 TTM。
+    优先用 ``trailingAnnualDividendYield`` (小数比例, 0.0034 = 0.34%),
+    缺失时用 ``trailingAnnualDividendRate ÷ 现价`` 计算; 两者都没有则返回
+    None, 不回退到前瞻口径。
+    """
+    trailing = _finite(data.get("trailingAnnualDividendYield"))
+    if trailing is not None:
+        # Yahoo 该字段是小数比例, 与 dividendYield 的百分数口径不同
+        return trailing * 100.0 if trailing >= 0 else None
+    rate = _finite(data.get("trailingAnnualDividendRate"))
+    price = _finite(data.get("currentPrice"))
+    if price is None:
+        price = _finite(data.get("regularMarketPrice"))
+    if rate is None or price is None or price <= 0:
+        return None
+    return rate / price * 100.0 if rate >= 0 else None
+
+
 def metrics_from_info(symbol: str, data: dict) -> dict | None:
     """yfinance info → 旧 OpenBB metrics 行 (纯函数, 便于离线测试).
 
@@ -149,6 +170,8 @@ def metrics_from_info(symbol: str, data: dict) -> dict | None:
     判断数据是否完整, 保留此口径避免基本面覆盖范围发生漂移。
     ``fiveYearAvgDividendYield`` 是百分数 (0.46 = 0.46%), 旧 OpenBB 会 /100
     成小数比例, 这里保持一致 (valuation 的 _fraction_or_percent 依赖该口径)。
+    ``dividend_yield`` 保持 Yahoo 前瞻年化百分数; TTM 口径单独放在
+    ``dividend_yield_ttm`` (百分数), 两者不混用。
     """
     if not data or data.get("52WeekChange") is None:
         return None
@@ -161,6 +184,8 @@ def metrics_from_info(symbol: str, data: dict) -> dict | None:
         "forward_pe": _finite(data.get("forwardPE")),
         "price_to_book": _finite(data.get("priceToBook")),
         "dividend_yield": _finite(data.get("dividendYield")),
+        # TTM 口径: 优先 trailingAnnualDividendYield, 不用前瞻 dividendYield
+        "dividend_yield_ttm": _ttm_dividend_yield_pct(data),
         "dividend_yield_5y_avg": None if five_year is None else five_year / 100.0,
         "payout_ratio": _finite(data.get("payoutRatio")),
         "eps_ttm": _finite(data.get("trailingEps")),

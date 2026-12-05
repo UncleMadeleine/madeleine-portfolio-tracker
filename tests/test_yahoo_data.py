@@ -121,6 +121,42 @@ def test_metrics_from_info_maps_legacy_openbb_fields():
     assert row["book_value"] == 5.0
 
 
+def test_metrics_from_info_uses_trailing_yield_for_ttm():
+    row = yahoo_data.metrics_from_info(
+        "AAPL",
+        {
+            "52WeekChange": 0.12,
+            "dividendYield": 0.31,  # 前瞻年化百分数
+            "trailingAnnualDividendYield": 0.003056,  # 小数比例
+        },
+    )
+    assert row is not None
+    assert row["dividend_yield"] == pytest.approx(0.31)
+    assert row["dividend_yield_ttm"] == pytest.approx(0.3056)
+
+
+def test_metrics_from_info_ttm_falls_back_to_rate_over_price():
+    row = yahoo_data.metrics_from_info(
+        "AAPL",
+        {
+            "52WeekChange": 0.12,
+            "trailingAnnualDividendRate": 1.06,
+            "currentPrice": 345.87,
+        },
+    )
+    assert row is not None
+    assert row["dividend_yield_ttm"] == pytest.approx(1.06 / 345.87 * 100)
+
+
+def test_metrics_from_info_ttm_does_not_use_forward_yield():
+    row = yahoo_data.metrics_from_info(
+        "AAPL",
+        {"52WeekChange": 0.12, "dividendYield": 3.68},
+    )
+    assert row is not None
+    assert row["dividend_yield_ttm"] is None
+
+
 def test_metrics_from_info_ignores_incomplete_snapshot():
     # 无 52WeekChange: 旧 OpenBB 同样会丢弃该代码 (crypto/ETF 常见)
     assert yahoo_data.metrics_from_info("BTC-USD", {"marketCap": 1.0}) is None

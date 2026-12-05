@@ -380,6 +380,30 @@ def test_pb_ratios_longport_empty_and_error(monkeypatch):
         assert lp._pb_ratios_longport(["700.HK"]) == {}
 
 
+def test_fetch_dividend_yields_maps_zero_and_skips_unsupported(monkeypatch):
+    """TTM 股息率: 0 是有效值; B股/SG/加密/指数不进入长桥批."""
+
+    def fake(symbols_lp, index_name, attr, cfg=None, **kwargs):
+        assert index_name == "DividendRatioTtm"
+        assert attr == "dividend_ratio_ttm"
+        assert kwargs.get("allow_zero") is True
+        return {"AAPL.US": 0.0, "700.HK": 1.23}
+
+    monkeypatch.setattr(lp, "_calc_index_longport", fake)
+    out = lp.fetch_dividend_yields(
+        ["AAPL", "0700.HK", "BTC-USD", "900901.SS", "D05.SI"]
+    )
+    assert out == {"AAPL": 0.0, "0700.HK": 1.23}
+
+
+def test_fetch_dividend_yields_chunk_failure_returns_nothing(monkeypatch):
+    """整块失败 (未登录/限流) 不返回代码, 让调用方回落其它源."""
+    monkeypatch.setattr(
+        lp, "_calc_index_longport", lambda *a, **kw: {}
+    )
+    assert lp.fetch_dividend_yields(["AAPL"]) == {}
+
+
 def test_market_date_uses_exchange_timezone():
     """UTC 进程里 SDK 的本地 naive 时间不能把港股日K提前一天."""
     old_tz = os.environ.get("TZ")

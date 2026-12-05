@@ -542,7 +542,8 @@ def normalize_watch_entry(e: dict) -> dict:
 
     symbol 经 parse().yahoo 归一 (别名后缀 .SG→.SI, 港股补零 700→0700,
     .SH→.SS 等): 手写/导入的别名与规范形态不会在文件里裂成两条。
-    metric 归一为 price/pb/mcap; price 为缺省基准不落盘, 非法值剔除。
+    metric 归一为 price/pb/mcap/dividend_yield; price 为缺省基准不落盘,
+    非法值剔除。
     手写市值别名 market_cap 统一收敛为 mcap 键 (与 pb 口径一致), 覆盖值保留。
     parse 失败 (无法识别的代码) 时保留原串, 由取数/视图层报错。
     """

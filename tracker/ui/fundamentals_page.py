@@ -61,7 +61,9 @@ def cached_ah_premium(
 @st.cache_data(ttl=21600, max_entries=256, show_spinner=False)
 def cached_valuation(symbol: str, refresh: bool = False):
     """最新估值快照 (PE/PB/股息率; 底层模块另有 6h 进程内缓存)."""
-    return valuation.fetch_snapshot(symbol, refresh=refresh)
+    snap = valuation.fetch_snapshot(symbol, refresh=refresh)
+    # yfinance 失败回落到东财时快照没有 TTM 股息率, 按配置源链继续兜底
+    return valuation.fill_ttm_yield(symbol, snap, refresh=refresh)
 
 
 @st.cache_data(ttl=21600, max_entries=256, show_spinner=False)
@@ -149,9 +151,14 @@ def _render_valuation_metrics(snap: valuation.ValuationSnapshot) -> None:
             help="市净率 = 股价 ÷ 每股净资产; 负净资产时无意义显示 —",
         )
         st.metric(
-            "股息率",
+            "股息率 (TTM)",
+            _fmt_pct(snap.dividend_yield_ttm_pct),
+            help="最近 12 个月已派息 ÷ 股价 (Yahoo trailingAnnualDividendYield)",
+        )
+        st.metric(
+            "股息率 (前瞻)",
             _fmt_pct(snap.dividend_yield_pct),
-            help="最近 12 个月每股分红 ÷ 股价; 不分红显示 0.00%",
+            help="数据源给出的前瞻年化股息率; 与 TTM 口径不同, 不作为滚动收益率",
         )
         st.metric(
             "5 年平均股息率",
@@ -383,9 +390,13 @@ def _render_valuation() -> None:
             "- **PE (TTM)**: 滚动市盈率 = 股价 ÷ 最近 12 个月每股收益。"
             "亏损公司的 PE 为负, 不具备估值比较意义, 页面显示「—」。\n"
             "- **PB**: 市净率 = 股价 ÷ 每股净资产。负净资产时同样不展示。\n"
-            "- **股息率**: 最近 12 个月每股分红 ÷ 股价; "
+            "- **股息率 (TTM)**: 最近 12 个月已派息 ÷ 股价, 自选提醒也按这个口径。"
+            "「股息率 (前瞻)」是数据源的年化预期值, 两者不可混用; "
             "「5 年平均股息率」用于判断当前股息率相对自身历史的高低。\n"
-            "- **最新快照**: Yahoo Finance (yfinance), 6 小时缓存。\n"
+            "- **最新快照**: Yahoo Finance (yfinance), 6 小时缓存; A股/港股 yfinance "
+            "失败时东财实时兜底 (现价/PB/市值/PE动)。东财快照没有 TTM 股息率，"
+            "该字段按现有「实时行情」源顺序继续兜底 "
+            "(IBKR / 长桥 / Yahoo / EODHD，无股息率的源自动跳过)。\n"
             "- **最新财报链接**: A股/北交所 巨潮资讯、港股 HKEXnews、"
             "澳股 ASX、英股 Companies House、日股 TDnet、韩股 DART、"
             "美股 SEC EDGAR 官方原文, 只保留定期报告 "

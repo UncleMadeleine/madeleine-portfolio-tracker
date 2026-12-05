@@ -692,6 +692,7 @@ def test_eodhd_fundamentals_parses_sections(tmp_path, monkeypatch):
     assert f["profit_margin"] == pytest.approx(0.2731)
     # EODHD 的股息率是小数 (0.0034 = 0.34%), 保持原样, 由调用方归一
     assert f["dividend_yield"] == pytest.approx(0.0034)
+    assert f["dividend_yield_ttm"] == pytest.approx(0.0034)
     assert f["payout_ratio"] == pytest.approx(0.127)
     assert f["eps_ttm"] == pytest.approx(6.6)
     assert f["sector"] == "Technology"
@@ -714,7 +715,26 @@ def test_eodhd_fundamentals_missing_fields_are_none(tmp_path, monkeypatch):
     assert f["forward_pe"] is None
     assert f["roe"] is None
     assert f["dividend_yield"] is None
+    assert f["dividend_yield_ttm"] is None
     assert f["sector"] is None
+
+
+def test_eodhd_fundamentals_ttm_does_not_fall_back_to_forward(
+    tmp_path, monkeypatch
+):
+    p = _cfg_file(tmp_path)
+    _mock_json(
+        monkeypatch,
+        {
+            "Highlights": {},
+            "General": {},
+            "SplitsDividends": {"ForwardAnnualDividendYield": 0.02},
+        },
+    )
+    f = eodhd.fundamentals("AAPL", p)
+    # 前瞻年化值只用于 dividend_yield, 不能冒充 TTM
+    assert f["dividend_yield"] == pytest.approx(0.02)
+    assert f["dividend_yield_ttm"] is None
 
 
 def test_fundamentals_primary_uses_eodhd_before_yfinance(monkeypatch):

@@ -612,6 +612,8 @@ def fundamentals(symbol: str | ParsedSymbol, path: str | Path | None = None) -> 
 
     比例口径保持 EODHD 原样 (小数): dividend_yield=0.0034 表示 0.34%,
     profit_margin=0.2731 表示 27.31%; 由调用方按展示口径归一。
+    ``dividend_yield_ttm`` 只取 Highlights.DividendYield (滚动/已派息口径);
+    ``dividend_yield`` 在缺失时才回退 SplitsDividends.ForwardAnnualDividendYield。
     """
     p = symbol if isinstance(symbol, ParsedSymbol) else _parse_symbol(symbol)
     cfg = load_config(path)
@@ -652,7 +654,10 @@ def fundamentals(symbol: str | ParsedSymbol, path: str | Path | None = None) -> 
     eps = _number(hl.get("DilutedEpsTTM"))
     if eps is None:
         eps = _number(hl.get("EarningsShare"))
-    dividend_yield = _number(hl.get("DividendYield"))
+    # Highlights.DividendYield 是滚动/年度已派息口径; ForwardAnnualDividendYield
+    # 是前瞻口径, 只用于现有 dividend_yield 兜底, 不能冒充 TTM。
+    dividend_yield_ttm = _number(hl.get("DividendYield"))
+    dividend_yield = dividend_yield_ttm
     if dividend_yield is None:
         dividend_yield = _number(div.get("ForwardAnnualDividendYield"))
 
@@ -688,6 +693,7 @@ def fundamentals(symbol: str | ParsedSymbol, path: str | Path | None = None) -> 
         # 股息
         "dividend_share": _number(hl.get("DividendShare")),
         "dividend_yield": dividend_yield,
+        "dividend_yield_ttm": dividend_yield_ttm,
         "payout_ratio": _number(div.get("PayoutRatio")),
         # 股本 / 风险
         "shares_outstanding": _positive(shares.get("SharesOutstanding")),
@@ -761,6 +767,7 @@ def probe(symbol: str, path: str | Path | None = None) -> dict:
                 "roe",
                 "profit_margin",
                 "dividend_yield",
+                "dividend_yield_ttm",
                 "payout_ratio",
                 "currency",
                 "sector",

@@ -4,14 +4,20 @@
   - fundamentals 只负责 PB/市值提醒所需的每股净资产与总市值, 结果落
     fundamentals 表 (6h), 供自选/阈值规则复用;
   - 本模块服务「基本面分析」页的估值子视图: 一次取回 PE(TTM)/Forward PE/
-    PB/股息率/5 年平均股息率/每股收益/每股净资产/总市值, 并可按代码取
-    PE/PB 的历史序列。这里不做提醒规则, 也不改组合快照。
+    PB/股息率(前瞻)/TTM 股息率/5 年平均股息率/每股收益/每股净资产/总市值,
+    并可按代码取 PE/PB 的历史序列。这里不做提醒规则, 也不改组合快照。
 
 数据源:
   - 最新快照: yfinance `Ticker.get_info`; yfinance 不可用时, 若配置了
     EODHD (BYOK), 回退到一次 `eodhd.fundamentals` (只补快照字段, 不额外发请求)。
-    yfinance 的 `dividendYield` 是百分数 (3.68 = 3.68%), 而 `fiveYearAvgDividendYield`
-    在 tracker.yahoo_data 里已统一 /100 成小数比例, 两个口径不同, 读取时分别处理。
+    yfinance 的 `dividendYield` 是前瞻年化百分数 (3.68 = 3.68%), 而
+    `fiveYearAvgDividendYield` 在 tracker.yahoo_data 里已统一 /100 成小数比例,
+    两个口径不同, 读取时分别处理。TTM 股息率单独取
+    `trailingAnnualDividendYield` (缺失时用 `trailingAnnualDividendRate ÷ 现价`),
+    由 tracker.yahoo_data 归一成百分数, 不拿前瞻 `dividendYield` 冒充。
+    TTM 缺失时的源链直接复用 settings.source_order.<domain>.quote, 过滤出
+    yfinance / 长桥 DividendRatioTtm / IBKR generic tick 456 / EODHD;
+    补值结果按源顺序签名单独缓存 6h, 不刷新快照本体时间。
   - 历史 PE/PB: akshare 百度股市通 (A股/港股/美股)。百度接口按
     「近一年/近三年/…」返回日频估值, 这里再按用户选择的月数截断;
     结果写入通用 series_cache (6h), 切换页面/进程不重复拉取。
@@ -27,6 +33,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 
 import pandas as pd
@@ -52,6 +59,12 @@ _HISTORY_TIMEOUT = 15.0
 
 #: 支持历史曲线的市场 (百度股市通覆盖)
 _HISTORY_MARKETS = (Market.CN, Market.BJ, Market.HK, Market.US)
+
+#: TTM 股息率兜底结果缓存 (快照本身没有该指标时, LongPort/EODHD 的补充值)。
+#: 与估值快照分开缓存, 避免回填 TTM 时刷新 PE/PB 的 fetched_at。
+_TTM_FALLBACK_KEY = "ttm_yield_fallback:"
+_TTM_FALLBACK_TTL = 21600
+_MISSING = object()
 
 METRIC_PE = "pe"
 METRIC_PB = "pb"
@@ -80,7 +93,10 @@ class ValuationSnapshot:
     pe_dynamic: float | None = None
     forward_pe: float | None = None
     pb: float | None = None
+    #: Yahoo dividendYield: 前瞻年化口径 (百分数)
     dividend_yield_pct: float | None = None
+    #: TTM 口径: 最近 12 个月已派息 ÷ 股价 (百分数)
+    dividend_yield_ttm_pct: float | None = None
     dividend_yield_5y_avg_pct: float | None = None
     payout_ratio_pct: float | None = None
     eps_ttm: float | None = None
@@ -149,6 +165,8 @@ def _snapshot_from_metrics(
         pb=_positive(data.get("price_to_book")),
         # yfinance 的 dividendYield 已经是百分数, 不再 ×100
         dividend_yield_pct=_non_negative(data.get("dividend_yield")),
+        # tracker.yahoo_data 已把 trailingAnnualDividendYield 归一成百分数
+        dividend_yield_ttm_pct=_non_negative(data.get("dividend_yield_ttm")),
         dividend_yield_5y_avg_pct=_fraction_or_percent(
             data.get("dividend_yield_5y_avg")
         ),
@@ -182,10 +200,17 @@ def _snapshot_from_payload(payload: object) -> ValuationSnapshot | None:
 
 
 def _snapshot_from_disk(symbol: str) -> ValuationSnapshot | None:
-    """读 6h 磁盘快照; 损坏/过期按未命中处理."""
-    return _snapshot_from_payload(
-        cache_mod.get_json_cached(f"{_SNAPSHOT_KEY}{symbol}", ttl=_SNAPSHOT_TTL)
+    """读 6h 磁盘快照; 损坏/过期/旧 schema 按未命中处理.
+
+    旧版本快照没有 ``dividend_yield_ttm_pct`` 字段: 直接命中会让 TTM 股息率
+    在 6h 内一直显示空, 因此把缺少该字段的旧载荷当作未命中, 回源一次。
+    """
+    payload = cache_mod.get_json_cached(
+        f"{_SNAPSHOT_KEY}{symbol}", ttl=_SNAPSHOT_TTL
     )
+    if isinstance(payload, dict) and "dividend_yield_ttm_pct" not in payload:
+        return None
+    return _snapshot_from_payload(payload)
 
 
 def _fetch_metrics_row(symbol: str) -> dict:
@@ -213,6 +238,9 @@ def _fetch_eodhd_snapshot(
         forward_pe=_positive(data.get("forward_pe")),
         pb=_positive(data.get("price_to_book")),
         dividend_yield_pct=_fraction_or_percent(data.get("dividend_yield")),
+        dividend_yield_ttm_pct=_fraction_or_percent(
+            data.get("dividend_yield_ttm")
+        ),
         dividend_yield_5y_avg_pct=None,
         payout_ratio_pct=_percent(data.get("payout_ratio")),
         eps_ttm=_positive(data.get("eps_ttm")),
@@ -335,10 +363,345 @@ def fetch_snapshot(symbol: str, *, refresh: bool = False) -> ValuationSnapshot:
     return snap
 
 
+def _source_order_signature() -> str:
+    """settings.source_order 的指纹; 用户改源顺序后旧的 TTM 兜底缓存失效."""
+    try:
+        from . import source_order
+
+        return source_order.signature()
+    except Exception:  # noqa: BLE001 - 设置读取失败按无签名处理
+        return ""
+
+
+def _read_ttm_fallback(symbol: str):
+    """读 TTM 兜底缓存; 未命中/载荷损坏/源顺序已变返回 _MISSING.
+
+    区分「缓存了 None」(确认无数据) 与未命中; 旧版载荷没有 sig 字段,
+    按未命中处理, 让新配置的源顺序立即生效。
+    """
+    payload = cache_mod.get_json_cached(
+        f"{_TTM_FALLBACK_KEY}{symbol}", ttl=_TTM_FALLBACK_TTL
+    )
+    if not isinstance(payload, dict) or not payload.get("checked"):
+        return _MISSING
+    if payload.get("sig") != _source_order_signature():
+        return _MISSING
+    value = payload.get("value")
+    if value is None:
+        return None
+    parsed = _non_negative(value)
+    return parsed if parsed is not None else _MISSING
+
+
+def _write_ttm_fallback(symbol: str, value: float | None, source: str) -> None:
+    """写 TTM 兜底缓存 (含确认无数据的 None)."""
+    cache_mod.set_json_cached(
+        f"{_TTM_FALLBACK_KEY}{symbol}",
+        {
+            "value": value,
+            "checked": True,
+            "source": source,
+            "sig": _source_order_signature(),
+        },
+    )
+
+
+def _cached_valuation_snapshot(symbol: str) -> ValuationSnapshot | None:
+    """只读内存/磁盘估值快照, 不触发任何网络请求."""
+    now = time.time()
+    with _snapshot_lock:
+        hit = _snapshot_cache.get(symbol)
+    if hit is not None and now - hit[0] < _SNAPSHOT_TTL:
+        return hit[1]
+    return _snapshot_from_disk(symbol)
+
+
+def _ttm_from_yfinance(
+    symbols: list[str], *, refresh: bool = False
+) -> dict[str, float | None]:
+    """Yahoo trailingAnnualDividendYield (百分数); 失败代码不出现在结果中.
+
+    ``refresh=False`` 时优先复用估值快照 6h 缓存: 来源是 yfinance 就直接
+    取 TTM; 来源是东财/EODHD 说明 Yahoo 已经试过且失败, 不再重复请求。
+    """
+    from . import yahoo_data
+
+    out: dict[str, float | None] = {}
+    pending: list[str] = list(symbols)
+    if not refresh:
+        pending = []
+        for sym in symbols:
+            snap = _cached_valuation_snapshot(sym)
+            if snap is None:
+                pending.append(sym)
+            elif snap.source == "yfinance":
+                out[sym] = snap.dividend_yield_ttm_pct
+            else:
+                # 快照来自兜底源 (东财/EODHD) => Yahoo 已试过且失败, 负结果
+                out[sym] = None
+
+    def _one(sym: str):
+        try:
+            row = yahoo_data.metrics_row(sym)
+        except Exception:  # noqa: BLE001 - 单代码失败只跳过该代码
+            return sym, _MISSING
+        return sym, _non_negative(row.get("dividend_yield_ttm"))
+
+    if pending:
+        with ThreadPoolExecutor(
+            max_workers=min(8, len(pending))
+        ) as pool:
+            for sym, value in pool.map(_one, pending):
+                if value is not _MISSING:
+                    out[sym] = value
+    return out
+
+
+def _ttm_from_longport(
+    symbols: list[str], *, refresh: bool = False
+) -> dict[str, float | None]:
+    """长桥 DividendRatioTtm; 未启用/未登录/失败不出现在结果中.
+
+    与行情链一致: ``use_longport`` 开关控制是否启用; 本次命令已连上长桥
+    (``--longport`` 行情刚用过) 时直接复用现有连接, 不额外建连。
+    """
+    from . import longport
+
+    if not longport.has_context():
+        try:
+            from . import storage
+
+            enabled = bool(
+                storage.load_settings(storage.SETTINGS_PATH).get("use_longport")
+            )
+        except Exception:  # noqa: BLE001 - 设置读失败按未启用处理
+            enabled = False
+        if not enabled:
+            return {}
+    return longport.fetch_dividend_yields(symbols)
+
+
+def _ttm_from_ibkr(
+    symbols: list[str], *, refresh: bool = False
+) -> dict[str, float | None]:
+    """IBKR generic tick 456; 未连接/未订阅/失败不出现在结果中."""
+    from . import ibkr as ibkr_mod
+
+    return ibkr_mod.fetch_dividend_yields(symbols)
+
+
+def _ttm_from_eodhd(
+    symbols: list[str], *, refresh: bool = False
+) -> dict[str, float | None]:
+    """EODHD Highlights.DividendYield; 仅全球股票域, 无 token/关闭时返回 {}.
+
+    ``refresh=False`` 时若估值快照本身就是 EODHD 兜底产物, 直接复用其中的
+    TTM (可能是 None), 不重复消耗 EODHD 调用额度。
+    """
+    from . import eodhd as eodhd_mod
+
+    if not eodhd_mod.available():
+        return {}
+    if eodhd_mod.fundamentals_mode() == "off":
+        return {}
+    targets = [s for s in symbols if eodhd_mod.yahoo_to_eodhd(s)]
+    if not targets:
+        return {}
+
+    out: dict[str, float | None] = {}
+    pending = list(targets)
+    if not refresh:
+        pending = []
+        for sym in targets:
+            snap = _cached_valuation_snapshot(sym)
+            if snap is not None and snap.source == "eodhd":
+                out[sym] = snap.dividend_yield_ttm_pct
+            else:
+                pending.append(sym)
+
+    def _one(sym: str):
+        try:
+            data = eodhd_mod.fundamentals(sym)
+        except Exception:  # noqa: BLE001 - 单代码失败不阻断其它代码
+            return sym, _MISSING
+        return sym, _fraction_or_percent(data.get("dividend_yield_ttm"))
+
+    if pending:
+        with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
+            for sym, value in pool.map(_one, pending):
+                if value is not _MISSING:
+                    out[sym] = value
+    return out
+
+
+#: TTM 股息率源 → 批量取数函数 (与 source_order quote 链的源 id 对齐)
+_TTM_SOURCE_FETCHERS = {
+    "yfinance": _ttm_from_yfinance,
+    "longport": _ttm_from_longport,
+    "ibkr": _ttm_from_ibkr,
+    "eodhd": _ttm_from_eodhd,
+}
+
+
+def _dividend_domain(symbol: str) -> str | None:
+    """代码所属的股息率源链域 (global/cn); crypto/index 无股息率返回 None."""
+    try:
+        p = parse(symbol)
+    except ValueError:
+        return None
+    return p.type if p.type in ("global", "cn") else None
+
+
+#: 能提供 TTM 股息率的源; 其余 quote 源 (akshare_em/akshare_sina 等) 自动跳过
+_TTM_SOURCES = frozenset({"yfinance", "longport", "ibkr", "eodhd"})
+
+
+def _dividend_chain(domain: str) -> list[str]:
+    """TTM 股息率源链 = 现有 quote 源链过滤出能提供股息率的源.
+
+    不新增配置项: 用户怎么排「实时行情」, 股息率就按同样的相对顺序执行;
+    东财/新浪等没有股息率字段的源自动跳过。这里用与 provider 相同的
+    ``source_order.display_order`` 参数 (EODHD quotes/priority 角色), 保证
+    未显式配置 source_order 时也与真实行情链一致。
+    """
+    from . import eodhd as eodhd_mod
+    from . import source_order
+
+    try:
+        cfg = eodhd_mod.load_config()
+        quotes_mode = str(cfg["quotes"]) if eodhd_mod.available(cfg) else "off"
+        order = source_order.display_order(
+            domain,
+            "quote",
+            eodhd_quotes=quotes_mode,
+            eodhd_priority=str(cfg["priority"]),
+        )
+    except Exception:  # noqa: BLE001 - 配置读取失败按无 EODHD 角色处理
+        order = source_order.display_order(domain, "quote")
+    return [source for source in order if source in _TTM_SOURCES]
+
+
+def _fallback_ttm_yields(
+    symbols: list[str],
+    *,
+    refresh: bool = False,
+    skip_sources: set[str] | None = None,
+) -> dict[str, float | None]:
+    """按用户配置的 TTM 股息率源链取数 → {symbol: pct | None}.
+
+    源链直接复用现有 ``source_order.<domain>.quote`` 顺序, 只过滤出能提供
+    股息率的源 (yfinance/longport/ibkr/eodhd):
+      global 默认 ibkr → longport → yfinance → eodhd
+      cn     默认 longport → yfinance
+    东财/新浪快照没有股息率字段, 自动跳过; 它们只参与行情/快照兜底。
+    ``skip_sources`` 供单票补值使用 (快照已经试过的源不重复请求)。
+    """
+    unique = [s for s in dict.fromkeys(str(x).strip() for x in symbols) if s]
+    if not unique:
+        return {}
+
+    skip = set(skip_sources or ())
+    by_domain: dict[str, list[str]] = {}
+    results: dict[str, float | None] = {}
+    for sym in unique:
+        if not refresh:
+            cached = _read_ttm_fallback(sym)
+            if cached is not _MISSING:
+                results[sym] = cached
+                continue
+        domain = _dividend_domain(sym)
+        if domain is not None:
+            by_domain.setdefault(domain, []).append(sym)
+
+    attempted: set[str] = set()
+    # 某个源明确报错 (网络/限流/可选依赖问题) 的代码: 本轮不写负缓存, 下次重试
+    failed: set[str] = set()
+
+    for domain, domain_symbols in by_domain.items():
+        pending = list(domain_symbols)
+        for source in _dividend_chain(domain):
+            if not pending:
+                break
+            if source in skip:
+                continue
+            fetcher = _TTM_SOURCE_FETCHERS.get(source)
+            if fetcher is None:
+                continue
+            try:
+                values = fetcher(pending, refresh=refresh)
+            except Exception:  # noqa: BLE001 - 单源异常继续尝试后续源
+                failed.update(pending)
+                continue
+            for sym, value in values.items():
+                if sym not in pending:
+                    continue
+                attempted.add(sym)
+                if value is not None:
+                    results[sym] = value
+                    _write_ttm_fallback(sym, value, source)
+            pending = [s for s in pending if s not in results]
+        # 该域链走完后, 已响应但无数据的代码写入负缓存
+        for sym in pending:
+            if sym in attempted and sym not in failed:
+                results[sym] = None
+                _write_ttm_fallback(sym, None, "none")
+
+    return {s: results.get(s) for s in unique}
+
+
+def fetch_dividend_yields(
+    symbols: list[str], *, refresh: bool = False, workers: int = 8
+) -> dict[str, float | None]:
+    """批量取 TTM 股息率 (百分数) → {输入代码: pct | None}.
+
+    源顺序直接复用现有 ``source_order.<domain>.quote`` (设置页「实时行情」),
+    只保留能提供股息率的源:
+      - 默认 global: ibkr → longport → yfinance → eodhd
+      - 默认 cn:     longport → yfinance
+    东财/新浪快照没有 TTM 股息率, 因此自动跳过; 快照本身的东财兜底仍由
+    ``fetch_snapshot`` 负责。最终仍无数据的标的返回 None, 不抛错。
+    结果按源顺序签名缓存 6h (``ttm_yield_fallback:``), 用户调整行情源顺序
+    后缓存自动失效; 源不可用/报错时不写负缓存。
+    """
+    unique = [
+        s for s in dict.fromkeys(str(x).strip() for x in symbols) if s
+    ]
+    if not unique:
+        return {}
+    return _fallback_ttm_yields(unique, refresh=refresh)
+
+
+def fill_ttm_yield(
+    symbol: str, snap: ValuationSnapshot, *, refresh: bool = False
+) -> ValuationSnapshot:
+    """快照缺少 TTM 股息率时按用户源链补值 (基本面页/CLI 单票用).
+
+    与批量取数共用 ``ttm_yield_fallback`` 缓存; 不会重新拉取快照本体。
+    快照刚由 ``fetch_snapshot`` 生成, yfinance 已经试过, 故跳过 yfinance
+    (若快照本身来自 EODHD, EODHD 也跳过), 只走剩余兜底源。
+    """
+    if snap.dividend_yield_ttm_pct is not None:
+        return snap
+    try:
+        p = parse(normalize(symbol))
+    except ValueError:
+        return snap
+    skip = {"yfinance"}
+    if snap.source == "eodhd":
+        skip.add("eodhd")
+    fallback = _fallback_ttm_yields(
+        [p.yahoo], refresh=refresh, skip_sources=skip
+    )
+    value = fallback.get(p.yahoo)
+    return replace(snap, dividend_yield_ttm_pct=value) if value is not None else snap
+
+
 def clear_cache() -> None:
-    """清空最新估值快照的进程内缓存 (手动刷新/测试)."""
+    """清空最新估值快照的进程内缓存与 TTM 兜底缓存 (手动刷新/测试)."""
     with _snapshot_lock:
         _snapshot_cache.clear()
+    # 兜底缓存是磁盘态; 显式刷新时一并清掉, 否则 TTM 仍会命中 6h 旧值
+    cache_mod.clear_json_cache(_TTM_FALLBACK_KEY)
 
 
 def history_supported(symbol: str) -> bool:

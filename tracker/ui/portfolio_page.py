@@ -104,6 +104,8 @@ def _trigger_rows(trig: pd.DataFrame) -> pd.DataFrame:
                 if abs(bv) < 1e12
                 else f"市值 {bv / 1e12:,.2f}万亿 {r['currency']}"
             )
+        elif metric == "dividend_yield" and bv is not None and pd.notna(bv):
+            base_txt = f"TTM 股息率 {bv:.2f}%"
         else:
             base_txt = f"现价 {r['price']:,.2f} {r['currency']}"
         rows.append(
@@ -511,7 +513,12 @@ def render_portfolio_page() -> None:
             else:
                 st.session_state[_NAV_SNAPSHOT_KEY] = row
 
-    wview, wissues = build_watchlist_view(watch_entries, quotes)
+    # 页面勾选「显示 TTM 股息率」后, 本轮构建就给整张自选表补列; 勾选控件在
+    # 自选 tab 内, 改值时 Streamlit 会 rerun, 这里读取的已是新值。
+    show_yield = bool(st.session_state.get("watch_show_yield", False))
+    wview, wissues = build_watchlist_view(
+        watch_entries, quotes, include_yield=show_yield
+    )
     issues += wissues
     trig_all = triggered_entries(wview)
 
@@ -772,7 +779,17 @@ def render_portfolio_page() -> None:
         else:
             # 「自选范围」已前置到取数处 (key=watch_scope, 行情按范围拉取),
             # 视图 wview 与触发项 trig_all 均按同一范围构建, 此处只留排序
-            _, sort_col = st.columns([3, 2])
+            # 与 TTM 股息率展示开关 (开关改值会 rerun, 顶部的 build 读取新值)。
+            yield_col, sort_col = st.columns([3, 2])
+            yield_col.checkbox(
+                "显示 TTM 股息率",
+                key="watch_show_yield",
+                help=(
+                    "勾选后为当前自选范围补 TTM 股息率列 "
+                    "(源顺序沿用「实时行情」链, 6h 缓存); "
+                    "首次冷启动会给每只股票发一次基本面请求。"
+                ),
+            )
             sort_mode = sort_col.selectbox(
                 "排序",
                 ["默认 (触发优先)", "阈值等级", "当日涨跌幅 ↓", "当日涨跌幅 ↑"],
@@ -862,6 +879,12 @@ def render_portfolio_page() -> None:
                         ),
                         "base_value": st.column_config.NumberColumn(
                             "基准值", format="%.2f", width="small"
+                        ),
+                        "dividend_yield_ttm_pct": st.column_config.NumberColumn(
+                            "股息率 TTM",
+                            format="%.2f%%",
+                            width="small",
+                            help="最近 12 个月已派息 ÷ 现价 (Yahoo/EODHD, 6h 缓存)",
                         ),
                         "upper_1": st.column_config.NumberColumn(
                             "上限 I", format="%.2f", width="small"

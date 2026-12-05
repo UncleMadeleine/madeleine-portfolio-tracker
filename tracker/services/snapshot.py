@@ -54,6 +54,7 @@ def take_snapshot(
     use_longport: bool = False,
     crypto_source: str = "auto",
     source_strict: bool = False,
+    include_yield: bool = False,
 ) -> tuple[str, pd.DataFrame, dict, pd.DataFrame, list[str]]:
     holdings = [h for h in portfolio.get("holdings", []) if h.get("symbol")]
     wentries = [w for w in entries_for(watchlist or {}, watch_name) if w.get("symbol")]
@@ -81,7 +82,9 @@ def take_snapshot(
     else:
         fx, fx_missing = {}, []
     view, issues = build_view(holdings, quotes, fx)
-    wview, wissues = build_watchlist_view(wentries, quotes)
+    wview, wissues = build_watchlist_view(
+        wentries, quotes, include_yield=include_yield
+    )
     all_issues = (
         [f"{k}: {v}" for k, v in errors.items()]
         + issues

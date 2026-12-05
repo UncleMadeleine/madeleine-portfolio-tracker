@@ -489,6 +489,103 @@ def test_get_quotes_ibkr_claims_only_global(monkeypatch):
     assert quotes == {} and reason is None
 
 
+class _DivTicker(FakeTicker):
+    def __init__(self, price, past12, currency="USD"):
+        super().__init__(price=price, currency=currency)
+        self.dividends = (
+            None
+            if past12 is None
+            else types.SimpleNamespace(past12Months=past12)
+        )
+
+
+class _FakeDivIB:
+    def __init__(self, tickers):
+        self.tickers = tickers
+        self.cancelled = []
+
+    def isConnected(self):
+        return True
+
+    def reqMktData(
+        self,
+        contract,
+        genericTickList="",
+        snapshot=False,
+        regulatorySnapshot=False,
+        mktDataOptions=None,
+    ):
+        assert genericTickList == "456"
+        assert snapshot is False
+        return self.tickers[contract.symbol]
+
+    def waitOnUpdate(self, timeout=0):
+        return True
+
+    def cancelMktData(self, contract):
+        self.cancelled.append(contract)
+
+
+def _mock_ibkr_dividends(monkeypatch, tickers):
+    fake = _FakeDivIB(tickers)
+    monkeypatch.setattr(ibkr_mod, "_client", fake)
+    monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: fake)
+    monkeypatch.setattr(
+        ibkr_mod, "_ib_module", lambda: types.SimpleNamespace(Contract=FakeContract)
+    )
+    monkeypatch.setattr(
+        ibkr_mod,
+        "_qualify_contract_pairs",
+        lambda ib, m, chunk, cfg: [
+            (FakeContract(p.yahoo, "SMART", "USD"), p.yahoo) for p in chunk
+        ],
+    )
+    return fake
+
+
+def test_fetch_dividend_yields_computes_past12_over_price(monkeypatch):
+    fake = _mock_ibkr_dividends(
+        monkeypatch,
+        {
+            "AAPL": _DivTicker(200.0, 4.0),
+            "MSFT": _DivTicker(100.0, 0.0),
+        },
+    )
+    out = ibkr_mod.fetch_dividend_yields(
+        ["AAPL", "MSFT", "601398.SS", "BTC-USD"]
+    )
+    assert out == {"AAPL": pytest.approx(2.0), "MSFT": 0.0}
+    # A股/加密不进入 IBKR 请求
+    assert len(fake.cancelled) == 2
+
+
+def test_fetch_dividend_yields_no_tick_marks_none(monkeypatch):
+    fake = _mock_ibkr_dividends(
+        monkeypatch, {"AAPL": _DivTicker(200.0, None)}
+    )
+    monkeypatch.setattr(ibkr_mod, "_IBKR_DIV_TIMEOUT", 0.0)
+    out = ibkr_mod.fetch_dividend_yields(["AAPL"])
+    assert out == {"AAPL": None}
+    assert len(fake.cancelled) == 1
+
+
+def test_fetch_dividend_yields_unavailable_client(monkeypatch):
+    monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: None)
+    assert ibkr_mod.fetch_dividend_yields(["AAPL"]) == {}
+
+
+def test_fetch_dividend_yields_does_not_connect_when_disabled(monkeypatch):
+    """未开启 use_ibkr 且没有现成连接时, TTM 兜底不能替用户建连."""
+    monkeypatch.setattr(ibkr_mod, "_client", None)
+    monkeypatch.setattr(ibkr_mod, "_ibkr_enabled", lambda: False)
+    monkeypatch.setattr(
+        ibkr_mod,
+        "_get_client",
+        lambda cfg: pytest.fail("TTM 兜底不应主动连接 IBKR"),
+    )
+    assert ibkr_mod.fetch_dividend_yields(["AAPL"]) == {}
+
+
 def test_get_quotes_ibkr_not_used_by_default(monkeypatch):
     import tracker.providers.orchestration as orch
 

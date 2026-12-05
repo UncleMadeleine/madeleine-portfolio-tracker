@@ -39,6 +39,7 @@ def suggest_raw(query: str) -> list[dict] | None:
                 "User-Agent": "Mozilla/5.0",
                 "Referer": "https://www.eastmoney.com/",
             },
+            timeout=_TIMEOUT,
         )
         data = resp.json()
     except Exception:

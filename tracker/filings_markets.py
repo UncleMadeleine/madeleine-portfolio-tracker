@@ -11,6 +11,7 @@ import json
 import re
 from functools import lru_cache
 
+from . import yahoo_data
 from .deps import requests as _requests
 from .deps import yfinance as _yf
 from .filings_parse import (
@@ -459,7 +460,11 @@ def _uk_company_name(symbol: str) -> str | None:
         def _load_info():
             return _yf().Ticker(symbol).info
 
-        info = with_timeout(_load_info, 10.0) or {}
+        try:
+            info = with_timeout(_load_info, 10.0) or {}
+        finally:
+            # Ticker.info 的 Response 会进 YfData.cache_get (含 curl 句柄)。
+            yahoo_data.reset_yfinance_response_cache()
         name = info.get("longName") or info.get("shortName")
         if name:
             return str(name).strip()

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from .. import yahoo_data
 from ..deps import yfinance as _yf
 from ..symbols import Market, ParsedSymbol
 from .base import Provider, SymbolEntry, ordered_sources
@@ -53,6 +54,9 @@ def _yf_search(query: str) -> list[dict]:
         quotes = s.quotes or []
     except Exception:
         return []
+    finally:
+        # Search 内部同样经 YfData.cache_get 缓存 Response (含 curl 句柄)。
+        yahoo_data.reset_yfinance_response_cache()
     out: list[dict] = []
     for row in quotes:
         if row.get("quoteType") not in ("EQUITY", "ETF"):

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import pandas as pd
 
 from . import cache as cache_mod
+from . import yahoo_data
 from .deps import akshare as _ak
 from .deps import yfinance as _yf
 from .symbols import Market, is_pence, parse
@@ -305,18 +306,23 @@ def _shares_history(yahoo: str, refresh: bool = False) -> pd.DataFrame | None:
         return hit
     try:
         ticker = _yf().Ticker(yahoo)
-        srs = with_timeout(
-            ticker.get_shares_full, _SHARES_TIMEOUT, start="1980-01-01"
-        )
-    except Exception:
-        return None
-    if srs is None or len(srs) == 0:
-        return None
-    # 拆股事件单独取; 失败时退化为不调整 (仍好过整个市值路径不可用)
-    try:
-        splits = with_timeout(lambda: ticker.splits, _SHARES_TIMEOUT)
-    except Exception:
-        splits = None
+        try:
+            srs = with_timeout(
+                ticker.get_shares_full, _SHARES_TIMEOUT, start="1980-01-01"
+            )
+        except Exception:
+            return None
+        if srs is None or len(srs) == 0:
+            return None
+        # 拆股事件单独取; 失败时退化为不调整 (仍好过整个市值路径不可用)
+        try:
+            splits = with_timeout(lambda: ticker.splits, _SHARES_TIMEOUT)
+        except Exception:
+            splits = None
+    finally:
+        # Ticker.get_shares_full/splits 经 YfData.cache_get 缓存 Response,
+        # Response 持有 curl 句柄; 每次取数结束即释放 (同 yahoo_data.history)。
+        yahoo_data.reset_yfinance_response_cache()
     df = pd.DataFrame(
         {
             "date": pd.to_datetime(srs.index, errors="coerce"),

@@ -98,7 +98,7 @@ def _peek_calendar(
     )
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, max_entries=8, show_spinner=False)
 def cached_calendar(
     symbols: tuple[str, ...], months: int, use_longport: bool
 ):

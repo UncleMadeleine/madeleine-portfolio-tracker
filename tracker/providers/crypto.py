@@ -17,10 +17,12 @@ from dataclasses import replace
 
 import pandas as pd
 
+from .. import yahoo_data
 from ..deps import requests as _requests
 from ..source_order import CRYPTO_SOURCE_PREFERS
 from ..symbols import ParsedSymbol, valuation_currency
 from ..util import finite_float as _finite_opt
+from ..util import prune_ttl_cache
 from .base import Provider, Quote, SymbolEntry, ordered_sources
 from .stock_yahoo import _yahoo_quote, yahoo_history
 
@@ -225,7 +227,11 @@ def _binance_spot_raw(pair: str) -> dict:
             except (TypeError, ValueError):
                 last = float("nan")
             if math.isfinite(last) and last > 0:
-                _spot_cache[pair] = (now, d)
+                with _spot_lock:
+                    _spot_cache[pair] = (now, d)
+                    prune_ttl_cache(
+                        _spot_cache, _spot_ttl, now=now, maxsize=2048
+                    )
             return d
         gate.acquire()
         gate.release()  # 拉取方已 pop 此 gate: 立即释放, 不留持有者
@@ -277,6 +283,7 @@ def _binance_spot_batch(parsed: list[ParsedSymbol]) -> None:
                 continue
             if pair and math.isfinite(last) and last > 0:
                 _spot_cache[pair] = (ts, row)
+        prune_ttl_cache(_spot_cache, _spot_ttl, now=ts, maxsize=2048)
 
 
 def _binance_quote(p: ParsedSymbol) -> Quote:
@@ -543,6 +550,9 @@ class CryptoProvider(Provider):
             quotes = s.quotes or []
         except Exception:
             return []
+        finally:
+            # Search → YfData.cache_get 会缓存携带 curl 句柄的 Response。
+            yahoo_data.reset_yfinance_response_cache()
         out: list[SymbolEntry] = []
         seen: set[str] = set()
         for row in quotes:

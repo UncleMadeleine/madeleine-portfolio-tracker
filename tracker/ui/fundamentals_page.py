@@ -36,13 +36,13 @@ _LINE_CHART = st.components.v2.component(
 _MONTHS = [3, 6, 12, 24, 36, 60]
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=1, show_spinner=False)
 def cached_ah_pairs():
     """A+H 股票对目录 (磁盘无关的进程内缓存; 目录失败由模块内置兜底)."""
     return ah_premium.list_pairs()
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=64, show_spinner=False)
 def cached_ah_premium(
     a_symbol: str,
     h_symbol: str,
@@ -58,19 +58,19 @@ def cached_ah_premium(
     )
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=21600, max_entries=256, show_spinner=False)
 def cached_valuation(symbol: str, refresh: bool = False):
     """最新估值快照 (PE/PB/股息率; 底层模块另有 6h 进程内缓存)."""
     return valuation.fetch_snapshot(symbol, refresh=refresh)
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=21600, max_entries=256, show_spinner=False)
 def cached_filings(symbol: str, refresh: bool = False):
     """最近财报原文链接 (底层模块另有 6h 进程内缓存)."""
     return filings.fetch_filings(symbol, refresh=refresh)
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=21600, max_entries=64, show_spinner=False)
 def cached_valuation_history(
     symbol: str,
     metric: str,

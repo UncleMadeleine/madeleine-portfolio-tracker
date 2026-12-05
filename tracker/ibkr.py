@@ -164,6 +164,7 @@ def _get_client_locked(cfg: dict):
     if mode not in _MODE_PORTS:
         _unavailable = (f"未知 mode: {mode!r} (可选: paper/live)", time.time())
         return None
+    ib = None
     try:
         m = _ib_module()
         ib = m.IB()
@@ -195,6 +196,13 @@ def _get_client_locked(cfg: dict):
                 pass
         return ib
     except Exception as e:
+        # connect 成功但后续握手/市场数据类型设置失败时, 连接已建立;
+        # 不 disconnect 会留下一条 socket + ib_async 事件循环线程。
+        if ib is not None:
+            try:
+                ib.disconnect()
+            except Exception:  # noqa: BLE001 - 清理失败不掩盖真实错误
+                pass
         _unavailable = (_conn_fail_reason(e, cfg), time.time())
         return None
 

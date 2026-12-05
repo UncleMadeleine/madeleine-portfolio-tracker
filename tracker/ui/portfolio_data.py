@@ -18,7 +18,7 @@ from tracker.services import warm as warm_mod
 from .portfolio_format import _local_quote_errors, _norm_sym
 from .progress import FetchProgress
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=300, max_entries=8, show_spinner=False)
 def cached_quotes(
     symbols: tuple[str, ...],
     prefer_akshare: bool,
@@ -35,7 +35,7 @@ def cached_quotes(
     )
 
 
-@st.cache_data(ttl=600, show_spinner=False)
+@st.cache_data(ttl=600, max_entries=8, show_spinner=False)
 def cached_fx(base: str, currencies: tuple[str, ...], use_ibkr: bool = False):
     return get_fx_rates(base, list(currencies), use_ibkr=use_ibkr)
 

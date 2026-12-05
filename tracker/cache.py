@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Lock
 
@@ -454,7 +454,7 @@ def _ensure_db() -> None:
             con.close()
             con = None
         try:
-            with _connect() as con:
+            with closing(_connect()) as con, con:
                 _create_schema(con)
             ident = _db_identity()
             if ident is not None:

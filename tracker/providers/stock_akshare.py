@@ -15,6 +15,7 @@ import pandas as pd
 from ..deps import akshare as _ak
 from ..deps import requests as _requests
 from ..symbols import Market, ParsedSymbol, is_currency_code
+from ..util import prune_ttl_cache
 from ..util import with_timeout
 from .base import Quote
 
@@ -139,6 +140,9 @@ def _ak_note_error(secid: str, text: str | None) -> None:
     with _ak_quote_lock:
         if text:
             _ak_quote_errors[secid] = (time.time(), text)
+            prune_ttl_cache(
+                _ak_quote_errors, _AK_ERR_TTL, maxsize=4096
+            )
         else:
             _ak_quote_errors.pop(secid, None)
 
@@ -209,6 +213,12 @@ def _ak_quote_raw(p: ParsedSymbol) -> dict | None:
             data = _ak_quote_fetch(secid)
             with _ak_quote_lock:
                 _ak_quote_cache[secid] = (now, data)
+                prune_ttl_cache(
+                    _ak_quote_cache,
+                    max(_AK_QUOTE_TTL, _AK_FAIL_TTL),
+                    now=now,
+                    maxsize=4096,
+                )
             return data
         gate.acquire()
         gate.release()  # 拉取方已 pop 此 gate: 立即释放, 不留持有者
@@ -355,6 +365,12 @@ def _sina_quote_raw(p: ParsedSymbol) -> dict | None:
         data = None
     with _sina_quote_lock:
         _sina_quote_cache[symbol] = (now, data)
+        prune_ttl_cache(
+            _sina_quote_cache,
+            max(_SINA_QUOTE_TTL, _SINA_FAIL_TTL),
+            now=now,
+            maxsize=4096,
+        )
     return data
 
 

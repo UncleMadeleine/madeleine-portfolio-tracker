@@ -888,3 +888,22 @@ class TestLongportFixes:
         assert by_sym["AAPL"]["quantity"] == -10.0
         assert by_sym["MSFT"]["avg_cost"] == 0.0
         assert "TSLA" not in by_sym
+
+
+def test_close_ctx_calls_close_and_swallows_errors():
+    class _WithClose:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class _BadClose:
+        def close(self):
+            raise RuntimeError("boom")
+
+    ctx = _WithClose()
+    lp._close_ctx(ctx)
+    assert ctx.closed is True
+    # 旧版 SDK 无 close 或 close 抛错时不能影响主流程
+    lp._close_ctx(_BadClose())
+    lp._close_ctx(object())

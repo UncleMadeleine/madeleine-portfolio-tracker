@@ -61,6 +61,7 @@ from .filings_markets import (  # noqa: F401 - 兼容再导出
     _us_filings_from_rows,
 )
 from .symbols import Market, normalize, parse
+from .util import prune_ttl_cache
 
 _TTL = 21600  # 秒 (6h): 财报属低频披露数据
 _LIMIT_PER_KIND = 2  # 每种报告最多保留最近两期 (本期 + 上期)
@@ -170,6 +171,7 @@ def fetch_filings(
         if cached is not None:
             with _cache_lock:
                 _cache[p.yahoo] = (now, tuple(cached), limit)
+                prune_ttl_cache(_cache, _TTL, now=now, maxsize=2048)
             return cached
 
     if p.market in (Market.CN, Market.BJ):
@@ -191,6 +193,7 @@ def fetch_filings(
 
     with _cache_lock:
         _cache[p.yahoo] = (now, tuple(items), limit)
+        prune_ttl_cache(_cache, _TTL, now=now, maxsize=2048)
     cache_mod.set_json_cached(f"{_KEY}{p.yahoo}", _payload(list(items), limit))
     return items
 

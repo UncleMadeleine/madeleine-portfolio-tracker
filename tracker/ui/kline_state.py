@@ -110,7 +110,7 @@ def bump_kline_cache(symbols) -> None:
     for s in dict.fromkeys(str(x).strip().upper() for x in symbols if x):
         tokens[s] = int(tokens.get(s, 0)) + 1
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=128, show_spinner=False)
 def cached_kline(
     symbol: str,
     months: int,
@@ -139,7 +139,7 @@ def cached_kline(
         refresh=refresh,
     )
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
 def cached_kline_all(
     symbol: str,
     prefer_akshare: bool,
@@ -175,7 +175,7 @@ def is_valid_symbol(s: str) -> bool:
         return False
     return True
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@st.cache_data(ttl=3600, max_entries=8, show_spinner=False)
 def cached_mcap_compare(
     symbols: tuple[str, ...],
     months: int,

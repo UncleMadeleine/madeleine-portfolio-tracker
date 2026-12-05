@@ -22,6 +22,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -92,7 +93,10 @@ def _ensure_db() -> None:
     except OSError:
         return
     try:
-        with sqlite3.connect(path, timeout=5) as con:
+        # 注意: `with sqlite3.connect(...)` 只 commit/rollback, 不会 close;
+        # 长驻页面反复读净值时连接会堆到 GC 才释放 (600 次约 58 个 fd),
+        # 必须用 closing 显式关闭。
+        with closing(sqlite3.connect(path, timeout=5)) as con, con:
             _create_schema(con)
     except sqlite3.Error:
         # 读路径由调用方解释为空; 写路径会再次连接并抛出真实错误
@@ -257,7 +261,7 @@ def save_rows(rows, *, overwrite: bool = True) -> int:
     )
     _ensure_db()
     try:
-        with _LOCK, sqlite3.connect(nav_db_path(), timeout=5) as con:
+        with _LOCK, closing(sqlite3.connect(nav_db_path(), timeout=5)) as con, con:
             _create_schema(con)
             before = con.total_changes
             con.executemany(sql, prepared)
@@ -309,7 +313,7 @@ def load_history(base: str, days: int | None = None) -> list[dict]:
             params.append(cutoff)
     sql += " ORDER BY day ASC"
     try:
-        with sqlite3.connect(nav_db_path(), timeout=5) as con:
+        with closing(sqlite3.connect(nav_db_path(), timeout=5)) as con:
             rows = con.execute(sql, params).fetchall()
     except (sqlite3.Error, OSError):
         return []
@@ -323,7 +327,7 @@ def latest_day(base: str) -> str | None:
         return None
     _ensure_db()
     try:
-        with sqlite3.connect(nav_db_path(), timeout=5) as con:
+        with closing(sqlite3.connect(nav_db_path(), timeout=5)) as con:
             row = con.execute(
                 "SELECT MAX(day) FROM nav_snapshots WHERE base = ?", (base,)
             ).fetchone()

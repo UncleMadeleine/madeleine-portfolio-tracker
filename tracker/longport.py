@@ -80,8 +80,8 @@ def load_config(path: str | Path | None = None) -> dict:
 
 def reset() -> None:
     """断开缓存的连接上下文 (配置变更/登录成功后调用, 下次取数重建)."""
-    global _quote_ctx, _unavailable
-    _quote_ctx = None
+    global _unavailable
+    _drop_quote_ctx()
     _unavailable = None
 
 
@@ -282,11 +282,22 @@ def _is_unquoted_placeholder(symbol: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _close_ctx(ctx) -> None:
+    """尽力关闭 SDK 连接上下文 (旧版本无 close 时静默跳过)."""
+    close = getattr(ctx, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - 清理失败不掩盖上层错误
+            pass
+
+
 def _drop_quote_ctx() -> None:
     """丢弃缓存的 QuoteContext (疑似死连接): 下次取数重建新连接。"""
     global _quote_ctx
     with _lock:
-        _quote_ctx = None
+        old, _quote_ctx = _quote_ctx, None
+    _close_ctx(old)
 
 
 def _ctx_call(fn, *args, cfg: dict | None = None, **kwargs):
@@ -667,11 +678,14 @@ def get_history_longport(
 def fetch_stock_positions(cfg: dict | None = None) -> list:
     """读取账户股票持仓 (需要凭据有效); 失败抛 RuntimeError."""
     api = _sdk()
+    ctx = None
     try:
         ctx = api.TradeContext(build_config(cfg))
         resp = ctx.stock_positions()
     except Exception as e:  # noqa: BLE001 - 统一转可读错误
         raise RuntimeError(f"长桥持仓查询失败: {e}") from e
+    finally:
+        _close_ctx(ctx)
     positions: list = []
     for ch in getattr(resp, "channels", []) or []:
         positions.extend(getattr(ch, "positions", []) or [])

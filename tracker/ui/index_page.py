@@ -17,7 +17,7 @@ from tracker import charting, index_overlays, index_ratios, prices
 from tracker.symbols import INDEX_CATALOG, index_groups, index_label
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, max_entries=64, show_spinner=False)
 def cached_index_kline(symbol: str, months: int):
     """指数日线 (磁盘缓存 + 内存缓存双层, TTL 内切换参数不重复请求网络)."""
     return prices.get_index_history(symbol, months=months)

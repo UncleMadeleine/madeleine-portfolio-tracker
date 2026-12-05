@@ -325,10 +325,15 @@ def _yahoo_quote_currency(yahoo: str) -> str:
     try:
         import yfinance as yf
 
-        ccy = with_timeout(
-            lambda: yf.Ticker(yahoo).fast_info.get("currency"), _QUOTE_TIMEOUT
-        )
-        return str(ccy or "").strip()
+        try:
+            ccy = with_timeout(
+                lambda: yf.Ticker(yahoo).fast_info.get("currency"), _QUOTE_TIMEOUT
+            )
+            return str(ccy or "").strip()
+        finally:
+            # fast_info 也走 YfData.cache_get; 失败/命中的 Response 会持有
+            # curl 句柄, 单次查询结束即释放。
+            yahoo_data.reset_yfinance_response_cache()
     except Exception:
         return ""
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from datetime import date, timedelta
 
@@ -12,10 +13,14 @@ from .deps import akshare as _ak
 from .symbols import is_currency_code, valuation_currency
 from .util import finite_float as _finite
 from .util import normalize_dates
+from .util import prune_ttl_cache
 from .util import with_timeout
 
 _PAIR_TTL = 600
 _pair_cache: dict[str, tuple[float, float]] = {}
+# 缓存清理会遍历 dict; 汇率取数在页面/保温线程并发执行, 用锁避免
+# "dictionary changed size during iteration"。
+_cache_lock = threading.Lock()
 
 #: CFETS 即期汇率进程内 TTL: 组合估值用 15 分钟前的汇率足够; 保温进程
 #: 每 5 分钟一轮, 命中进程缓存时只刷新磁盘时间戳, 不再每轮打一次 ~6s 的
@@ -60,7 +65,11 @@ def _yahoo_pair(pair: str) -> float | None:
     except Exception:
         return None
     if rate is not None:
-        _pair_cache[pair] = (rate, now)
+        with _cache_lock:
+            _pair_cache[pair] = (rate, now)
+            prune_ttl_cache(
+                _pair_cache, _PAIR_TTL, now=now, maxsize=256, ts_index=1
+            )
     return rate
 
 
@@ -227,7 +236,9 @@ def get_fx_history(src: str, dst: str, start_date, end_date=None, refresh: bool 
             df = None if inv is None else inv.assign(close=1.0 / inv["close"])
         if df is None:
             return None
-    _fx_hist_cache[key] = (now, df)
+    with _cache_lock:
+        _fx_hist_cache[key] = (now, df)
+        prune_ttl_cache(_fx_hist_cache, _FX_HIST_TTL, now=now, maxsize=128)
     return df.copy()
 
 

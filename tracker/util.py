@@ -5,7 +5,52 @@ from __future__ import annotations
 import math
 import os
 import threading
-from concurrent.futures import Future
+import time
+from concurrent.futures import Future, InvalidStateError
+
+#: with_timeout 同时存活的守护线程上限. 阻塞型第三方调用超时后线程无法被
+#: 强杀, 只能等它自己返回; 若上游永久挂起 (TCP 半开/DNS 卡死), 无上限的
+#: 「每调用一线程」会把线程与 socket 一起耗光. 达到上限时直接快速失败,
+#: 让调用方按数据源降级, 而不是继续制造不可回收的线程.
+#: 正常并发 (日历 24 + 基本面 8 + K线 4 + 其它) 远低于 64, 可通过环境变量调整。
+TIMEOUT_THREADS_MAX = 64
+try:
+    TIMEOUT_THREADS_MAX = max(
+        1, int(os.environ.get("TRACKER_TIMEOUT_THREADS", "64") or 64)
+    )
+except ValueError:
+    pass
+_timeout_threads = 0
+_timeout_threads_lock = threading.Lock()
+
+
+def prune_ttl_cache(
+    cache: dict,
+    ttl: float,
+    *,
+    now: float | None = None,
+    maxsize: int | None = None,
+    ts_index: int = 0,
+) -> None:
+    """就地清理 TTL 字典缓存中的过期项, 并按时间戳淘汰超额的最旧项.
+
+    各数据源模块的进程内缓存都是 ``key -> (timestamp, payload)`` 形态, 原先
+    只在命中时判断 TTL, 过期键永不删除: 常驻页面/保温进程查询过的所有代码、
+    日期区间会一直占着内存。这里在写入新条目时顺带清理, 不改变命中语义。
+
+    ts_index: 时间戳在 value 元组中的下标 (个别缓存是 ``(payload, ts)``)。
+    """
+    current = time.time() if now is None else now
+    expired = [k for k, v in cache.items() if current - v[ts_index] >= ttl]
+    for k in expired:
+        cache.pop(k, None)
+    if maxsize is not None and len(cache) > maxsize:
+        oldest = sorted(cache, key=lambda k: cache[k][ts_index])[
+            : len(cache) - maxsize
+        ]
+        for k in oldest:
+            cache.pop(k, None)
+
 
 
 def finite_float(value: object) -> float | None:
@@ -158,18 +203,47 @@ def with_timeout(fn, timeout: float, *args, **kwargs):
     使用 daemon 线程而非 ThreadPoolExecutor, 因为后者的 __exit__ 会
     shutdown(wait=True), 即使 future.result 超时也会阻塞等待卡死的
     线程结束, 使超时形同虚设。守护线程在主进程退出时会被强制回收。
+
+    代价是超时后线程只能等它自己返回; 上游永久挂起时会持续占用线程与
+    socket。因此设置 ``TIMEOUT_THREADS_MAX`` 上限: 达到上限后不再新建
+    线程, 直接抛 TimeoutError, 让调用方降级到下一数据源。
     """
+    global _timeout_threads
+    with _timeout_threads_lock:
+        if _timeout_threads >= TIMEOUT_THREADS_MAX:
+            raise TimeoutError(
+                f"并发阻塞调用已达上限 ({TIMEOUT_THREADS_MAX}), 稍后重试"
+            )
+        _timeout_threads += 1
+
     fut: Future = Future()
 
     def _runner():
+        global _timeout_threads
         try:
-            fut.set_result(fn(*args, **kwargs))
-        except BaseException as e:  # noqa: BLE001 - 透传给调用方
-            if not fut.done():
-                fut.set_exception(e)
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as e:  # noqa: BLE001 - 透传给调用方
+                try:
+                    fut.set_exception(e)
+                except InvalidStateError:  # 调用方已超时取消
+                    pass
+            else:
+                try:
+                    fut.set_result(result)
+                except InvalidStateError:  # 调用方已超时取消
+                    pass
+        finally:
+            with _timeout_threads_lock:
+                _timeout_threads -= 1
 
-    t = threading.Thread(target=_runner, daemon=True)
-    t.start()
+    try:
+        t = threading.Thread(target=_runner, daemon=True)
+        t.start()
+    except BaseException:
+        with _timeout_threads_lock:
+            _timeout_threads -= 1
+        raise
     try:
         return fut.result(timeout=timeout)
     except Exception:

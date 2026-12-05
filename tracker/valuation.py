@@ -38,6 +38,7 @@ from .util import finite_float as _finite
 from .util import first_column as _column
 from .util import non_negative_float as _non_negative
 from .util import positive_float as _positive
+from .util import prune_ttl_cache
 from .util import with_timeout
 
 #: 最新快照缓存 (秒); 估值倍数是低频报表数据, 6h 足够
@@ -296,6 +297,9 @@ def fetch_snapshot(symbol: str, *, refresh: bool = False) -> ValuationSnapshot:
             ts = _finite(disk.fetched_at) or now
             with _snapshot_lock:
                 _snapshot_cache[p.yahoo] = (ts, disk)
+                prune_ttl_cache(
+                    _snapshot_cache, _SNAPSHOT_TTL, now=now, maxsize=2048
+                )
             return disk
 
     try:
@@ -326,6 +330,7 @@ def fetch_snapshot(symbol: str, *, refresh: bool = False) -> ValuationSnapshot:
     snap = _with_dynamic_pe(snap)
     with _snapshot_lock:
         _snapshot_cache[p.yahoo] = (now, snap)
+        prune_ttl_cache(_snapshot_cache, _SNAPSHOT_TTL, now=now, maxsize=2048)
     cache_mod.set_json_cached(f"{_SNAPSHOT_KEY}{p.yahoo}", _snapshot_payload(snap))
     return snap
 

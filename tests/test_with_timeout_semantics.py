@@ -45,3 +45,54 @@ def test_timeout_still_fires_when_the_call_itself_is_slow():
     with pytest.raises(Exception):
         with_timeout(slow_fn, 0.1)
     assert time.time() - t0 < 2.0
+
+
+def test_prune_ttl_cache_removes_expired_and_oldest():
+    from tracker.util import prune_ttl_cache
+
+    cache = {"old": (100.0, "a"), "mid": (900.0, "b"), "new": (950.0, "c")}
+    prune_ttl_cache(cache, ttl=200.0, now=1000.0)
+    assert set(cache) == {"mid", "new"}
+
+    prune_ttl_cache(cache, ttl=10000.0, now=1000.0, maxsize=1)
+    assert set(cache) == {"new"}
+
+
+def test_prune_ttl_cache_supports_timestamp_at_other_index():
+    from tracker.util import prune_ttl_cache
+
+    cache = {"x": (1.5, 100.0), "y": (2.5, 990.0)}
+    prune_ttl_cache(cache, ttl=100.0, now=1000.0, ts_index=1)
+    assert set(cache) == {"y"}
+
+
+def test_with_timeout_rejects_when_lingering_workers_hit_cap(monkeypatch):
+    """上游永久挂起时线程不会被无限创建: 达到上限后快速失败."""
+    import threading
+
+    import tracker.util as util
+
+    gate = threading.Event()
+    finished: list[int] = []
+
+    def hung():
+        gate.wait(5)
+        finished.append(1)
+        return 1
+
+    with util._timeout_threads_lock:
+        baseline = util._timeout_threads
+    monkeypatch.setattr(util, "TIMEOUT_THREADS_MAX", baseline + 2)
+
+    for _ in range(2):
+        with pytest.raises(Exception):
+            util.with_timeout(hung, 0.01)
+
+    with pytest.raises(TimeoutError, match="上限"):
+        util.with_timeout(lambda: 1, 1.0)
+
+    gate.set()
+    deadline = time.time() + 2.0
+    while time.time() < deadline and len(finished) < 2:
+        time.sleep(0.01)
+    assert len(finished) == 2

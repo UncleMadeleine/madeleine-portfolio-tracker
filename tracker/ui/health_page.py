@@ -38,7 +38,7 @@ def _time(ts: float | None, now: float) -> str:
     return f"{_age(now - ts)}前"
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=30, max_entries=2, show_spinner=False)
 def cached_report(window_hours: int) -> dict:
     """30s 内存缓存: 页面 rerun 不反复扫健康表/缓存库."""
     return health.report(window_hours)

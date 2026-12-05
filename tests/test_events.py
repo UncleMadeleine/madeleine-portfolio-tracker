@@ -1,10 +1,12 @@
 """财经日历域测试: 纯函数 + 缓存 + 源链 (全部离线, 网络函数 monkeypatch)."""
 
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from tracker import events
+from tracker import events_cn_source
 from tracker import events_global
 from tracker import events_longport
 from tracker.events import (
@@ -80,6 +82,13 @@ def no_network_calendar(monkeypatch):
     monkeypatch.setattr(events_global, "_yf_calendar_rows", fake_yf_rows)
     monkeypatch.setattr("akshare.stock_yysj_em", fake_yysj)
     monkeypatch.setattr("akshare.stock_fhps_em", fake_fhps)
+    # events_cn_source 只用 date.today() 过滤「尚未结束的季度」: 真实运行到
+    # 12 月时, 窗口最后一个报表期 (20261231) 还没到期末, 会被过滤掉, 夹具
+    # 假数据就永远命中不了。把该模块的「今天」固定为窗口结束日, 让夹具
+    # 按窗口动态生成的报表期在该窗口内视为已到期; 不改变生产逻辑。
+    monkeypatch.setattr(
+        events_cn_source, "date", SimpleNamespace(today=lambda: w_end)
+    )
     return calls
 
 

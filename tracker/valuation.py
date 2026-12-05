@@ -596,22 +596,38 @@ def _fallback_ttm_yields(
     东财/新浪快照没有股息率字段, 自动跳过; 它们只参与行情/快照兜底。
     ``skip_sources`` 供单票补值使用 (快照已经试过的源不重复请求)。
     """
-    unique = [s for s in dict.fromkeys(str(x).strip() for x in symbols) if s]
-    if not unique:
+    raw_symbols = [
+        s for s in dict.fromkeys(str(x).strip() for x in symbols) if s
+    ]
+    if not raw_symbols:
         return {}
+
+    # 先归一到规范 Yahoo 代码: 源函数/缓存键/域判断全部用规范代码,
+    # 最后再按调用方原始输入映射回去 (700.HK 与 0700.HK 不能各查一次)。
+    canonical_by_raw: dict[str, str] = {}
+    unique: list[str] = []
+    for raw in raw_symbols:
+        try:
+            canonical = parse(raw).yahoo
+        except ValueError:
+            canonical = raw
+        canonical_by_raw[raw] = canonical
+        if canonical not in unique:
+            unique.append(canonical)
 
     skip = set(skip_sources or ())
     by_domain: dict[str, list[str]] = {}
     results: dict[str, float | None] = {}
     for sym in unique:
+        domain = _dividend_domain(sym)
+        if domain is None:
+            continue
         if not refresh:
             cached = _read_ttm_fallback(sym)
             if cached is not _MISSING:
                 results[sym] = cached
                 continue
-        domain = _dividend_domain(sym)
-        if domain is not None:
-            by_domain.setdefault(domain, []).append(sym)
+        by_domain.setdefault(domain, []).append(sym)
 
     attempted: set[str] = set()
     # 某个源明确报错 (网络/限流/可选依赖问题) 的代码: 本轮不写负缓存, 下次重试
@@ -646,7 +662,9 @@ def _fallback_ttm_yields(
                 results[sym] = None
                 _write_ttm_fallback(sym, None, "none")
 
-    return {s: results.get(s) for s in unique}
+    return {
+        raw: results.get(canonical_by_raw[raw]) for raw in raw_symbols
+    }
 
 
 def fetch_dividend_yields(

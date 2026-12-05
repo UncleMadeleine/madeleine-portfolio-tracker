@@ -112,6 +112,35 @@ class TestSnapshot:
         valuation.fetch_snapshot("AAPL", refresh=True)
         assert calls == ["AAPL", "AAPL"]
 
+    def test_snapshot_disk_old_payload_without_ttm_is_refetched(
+        self, monkeypatch
+    ):
+        """旧版快照没有 TTM 字段: 不能直接命中, 回源一次补齐."""
+        import time
+
+        from tracker import cache as cache_mod
+
+        cache_mod.set_json_cached(
+            f"{valuation._SNAPSHOT_KEY}AAPL",
+            {
+                "symbol": "AAPL",
+                "market_label": "美股",
+                "currency": "USD",
+                "pe_ttm": 1.0,
+                "fetched_at": time.time(),
+            },
+        )
+        calls = []
+        monkeypatch.setattr(
+            valuation,
+            "_fetch_metrics_row",
+            lambda symbol: calls.append(symbol) or {"pe_ratio": 10.0},
+        )
+        valuation.clear_cache()
+        snap = valuation.fetch_snapshot("AAPL")
+        assert calls == ["AAPL"]
+        assert snap.pe_ttm == 10.0
+
     def test_snapshot_falls_back_to_eodhd(self, monkeypatch):
         import tracker.eodhd as eodhd
 
@@ -252,6 +281,19 @@ class TestSnapshot:
         )
         out = valuation.fetch_dividend_yields(["601398.SS"])
         assert out == {"601398.SS": None}
+
+    def test_fetch_dividend_yields_normalizes_symbol_aliases(self, monkeypatch):
+        """700.HK / 0700.HK 归一后只查一次, 返回仍用调用方原始 key."""
+        seen = []
+
+        def fake(symbols):
+            seen.append(list(symbols))
+            return {s: 1.23 for s in symbols}
+
+        _mock_ttm_chain(monkeypatch, {"yfinance": fake}, chain=("yfinance",))
+        out = valuation.fetch_dividend_yields(["700.HK", "0700.HK"])
+        assert seen == [["0700.HK"]]
+        assert out == {"700.HK": 1.23, "0700.HK": 1.23}
 
     def test_fetch_dividend_yields_uses_cached_negative_result(
         self, monkeypatch

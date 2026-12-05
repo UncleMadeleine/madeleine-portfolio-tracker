@@ -90,6 +90,8 @@ def test_gc_invalid_cleans_old_signature_corrupt_and_stale():
 
     cache_mod.set_json_cached("valuation_snapshot:AAPL", {"pe_ttm": 30.0})
     cache_mod.set_json_cached("valuation_snapshot:MSFT", {"pe_ttm": 35.0})
+    cache_mod.set_json_cached("ttm_yield_fallback:AAPL", {"value": 0.5})
+    cache_mod.set_json_cached("ttm_yield_fallback:MSFT", {"value": None})
     cache_mod.set_json_cached("filings:AAPL", {"items": []})
     _raw_exec(
         "INSERT INTO json_cache(key, payload, fetched_at) VALUES (?,?,?)",
@@ -156,6 +158,8 @@ def test_gc_invalid_cleans_old_signature_corrupt_and_stale():
     assert cache_mod.get_series_cached("em_value:000001", ttl=10**9) is None
     assert cache_mod.get_json_cached("valuation_snapshot:AAPL", ttl=10**9) is not None
     assert cache_mod.get_json_cached("valuation_snapshot:MSFT", ttl=10**9) is None
+    assert cache_mod.get_json_cached("ttm_yield_fallback:AAPL", ttl=10**9) is not None
+    assert cache_mod.get_json_cached("ttm_yield_fallback:MSFT", ttl=10**9) is None
     assert cache_mod.get_json_cached("filings:AAPL", ttl=10**9) is not None
     assert cache_mod.get_json_cached("filings:0700.HK", ttl=10**9) is None
     assert cache_mod.get_calendar_row("g:AAPL") is not None

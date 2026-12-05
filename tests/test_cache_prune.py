@@ -51,6 +51,8 @@ def _seed():
         cache_mod.set_ohlc_cached(sym, 12, _frame())
     cache_mod.set_json_cached("valuation_snapshot:AAPL", {"pe_ttm": 30.0})
     cache_mod.set_json_cached("valuation_snapshot:MSFT", {"pe_ttm": 35.0})
+    cache_mod.set_json_cached("ttm_yield_fallback:AAPL", {"value": 0.5})
+    cache_mod.set_json_cached("ttm_yield_fallback:MSFT", {"value": None})
     cache_mod.set_json_cached("filings:AAPL", {"items": []})
     cache_mod.set_json_cached("other:MSFT", {"keep": True})
     cache_mod.set_fundamental_cached("AAPL", 1.0, 2.0)
@@ -89,6 +91,8 @@ def test_prune_orphans_dry_run_then_delete():
     assert cache_mod.get_ohlc_cached("index:IX.DXY", 12) is not None
     assert cache_mod.get_json_cached("valuation_snapshot:MSFT", ttl=10**9) is None
     assert cache_mod.get_json_cached("valuation_snapshot:AAPL", ttl=10**9) is not None
+    assert cache_mod.get_json_cached("ttm_yield_fallback:MSFT", ttl=10**9) is None
+    assert cache_mod.get_json_cached("ttm_yield_fallback:AAPL", ttl=10**9) is not None
     # 未知前缀不归本函数管理
     assert cache_mod.get_json_cached("other:MSFT", ttl=10**9) is not None
     assert cache_mod.get_fundamental_cached("MSFT", ttl=10**9) is None

@@ -40,7 +40,7 @@ def cmd_cache(args) -> None:
         labels = {
             "quotes": "实时行情",
             "ohlc_cache": "K线",
-            "json_cache": "估值/财报快照",
+            "json_cache": "估值/财报/股息率快照",
             "fundamentals": "基本面",
             "series_cache": "市值序列",
             "calendar_cache": "日历单票",
@@ -76,7 +76,7 @@ def cmd_cache(args) -> None:
         labels = {
             "quotes": "实时行情",
             "ohlc_cache": "K线 (旧源签名/损坏/过期)",
-            "json_cache": "估值/财报快照",
+            "json_cache": "估值/财报/股息率快照",
             "fundamentals": "基本面",
             "series_cache": "历史序列",
             "calendar_cache": "日历",

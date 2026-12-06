@@ -146,6 +146,21 @@ INDEX_GROUPS: dict[str, dict[str, dict[str, str]]] = {
             "currency": "%",
         },
     },
+    # 现成的股债性价比 / ERP 序列 (erp 字段 = tracker.index_erp 预设 key):
+    # 数据商直接给出利差结果, 不在本地用两条腿相减 (见 providers/index.py)。
+    # 与 FRED 国债/信用利差一样允许 0 与负值, currency 为百分点 (%)。
+    "股债性价比": {
+        "CSI300_ERP": {
+            "name": "沪深300股债利差 (ERP)",
+            "erp": "csi300_erp",
+            "currency": "%",
+        },
+        "SP500_ERP": {
+            "name": "标普500股权风险溢价 (ERP)",
+            "erp": "sp500_erp",
+            "currency": "%",
+        },
+    },
     "美股": {
         "SPX": {"name": "标普 500", "yf": "^GSPC", "currency": "点"},
         "NDX": {"name": "纳斯达克 100", "yf": "^NDX", "currency": "点"},
@@ -369,6 +384,12 @@ def index_label(key: str) -> str:
     """指数 key → 展示名 (如 DXY → 美元指数); 未知 key 原样返回."""
     e = INDEX_CATALOG.get(key)
     return e["name"] if e else key
+
+
+def index_allows_nonpositive(key: str) -> bool:
+    """该指数是否允许 0/负值 (FRED 利差与 ERP 序列, 其余按股票价格清洗)."""
+    e = INDEX_CATALOG.get(str(key).strip().upper())
+    return bool(e and (e.get("fred") or e.get("erp")))
 
 
 # 便士计价符号: LSE 以 GBp/GBX 报价 (1 GBP = 100 便士), 实际数据源大小写混用。

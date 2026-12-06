@@ -22,10 +22,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 import math
+from typing import Protocol
 
 import pandas as pd
 
 from . import charting
+from .index_erp import ERP_PRESETS
 from .index_ratios import RATIO_PRESETS
 from .symbols import INDEX_CATALOG
 
@@ -40,6 +42,16 @@ class SeriesPreset:
     color: str
     precision: int = 2
     unit: str = "%"
+
+
+class OverlaySeries(Protocol):
+    """单序列叠加所需的最小契约 (OAS 与 ERP 预设都满足)."""
+
+    label: str
+    symbol: str
+    color: str
+    unit: str
+    precision: int
 
 
 # 颜色与 MA/技术指标调色板错开, 避免同一张图上出现同色曲线。
@@ -86,8 +98,13 @@ def series_preset_for_index(symbol: str) -> SeriesPreset | None:
 
 
 def overlay_option_labels() -> list[str]:
-    """叠加指标下拉选项: 「无」+ 比率预设 + OAS 信用利差预设."""
-    return ["无"] + [p.label for p in RATIO_PRESETS] + [p.label for p in OAS_PRESETS]
+    """叠加指标下拉选项: 「无」+ 比率 + OAS 信用利差 + 现成 ERP."""
+    return (
+        ["无"]
+        + [p.label for p in RATIO_PRESETS]
+        + [p.label for p in OAS_PRESETS]
+        + [p.label for p in ERP_PRESETS]
+    )
 
 
 def _validate_presets() -> None:
@@ -104,6 +121,10 @@ def _validate_presets() -> None:
             raise ValueError(f"叠加指标 {p.key} 引用了未收录指数: {p.symbol}")
         if "fred" not in entry:
             raise ValueError(f"叠加指标 {p.key} 必须指向 FRED 指数: {p.symbol}")
+    for p in ERP_PRESETS:
+        entry = INDEX_CATALOG.get(p.symbol[3:])
+        if entry is None or entry.get("erp") != p.key:
+            raise ValueError(f"叠加指标 {p.key} 引用了无效 ERP 指数: {p.symbol}")
     labels = overlay_option_labels()
     if len(labels) != len(set(labels)):
         raise ValueError("叠加指标下拉标签存在重名")
@@ -115,7 +136,7 @@ _validate_presets()
 def build_series_overlay(
     main_df: pd.DataFrame,
     series_df: pd.DataFrame,
-    preset: SeriesPreset,
+    preset: OverlaySeries,
     *,
     period: str = "daily",
 ) -> dict:

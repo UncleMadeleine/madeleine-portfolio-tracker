@@ -205,6 +205,9 @@ _SOURCE_BY_NAME = {
     "_hsi_history": "hsi",
     "_cameco_history": "cameco",
     "_fred_history": "fred",
+    "_lg_erp_history": "erp",
+    "_erp_csv_history": "erp",
+    "_erp_history": "erp",
 }
 
 
@@ -237,6 +240,7 @@ def label(source: str) -> str:
         "hsi": "恒生指数官网",
         "cameco": "Cameco 铀价",
         "fred": "FRED 国债/信用利差",
+        "erp": "现成股债性价比 (ERP)",
         "unknown": "未知来源",
     }.get(source, source)
 

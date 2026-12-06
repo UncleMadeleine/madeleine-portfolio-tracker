@@ -28,12 +28,19 @@ Cameco 官网铀价 (IX.URANIUM/URANIUM_LT, 目录条目带 cameco 字段): 服�
 提供约 3 年滚动窗口且忽略日期参数, 全量取回后本地裁剪。
 美国国债收益率倒挂 (IX.US2Y/US10Y2Y/US10Y3M, 同样 fred 字段): FRED 的
 DGS2 与 T10Y2Y/T10Y3M 日频序列, 提供完整历史; 利差为长端减短端, 负值即倒挂。
+现成股债性价比/ERP (IX.CSI300_ERP/IX.SP500_ERP, erp 字段): 数据商直接给出
+利差结果, 不在本地拼装。A股走乐咕乐股公开 API (日频 peSpread, 小数转百分点,
+token=md5(日期)+页面 CSRF, 免登录); 美股走 eco3min 公开 CSV (月频, 已是百分点)。
+只有点位无开高低 → 平K线, 可为负值, 专属源无兜底。
 """
 
 from __future__ import annotations
 
 import io
 import json
+import re
+from datetime import datetime
+from hashlib import md5
 
 import pandas as pd
 
@@ -463,13 +470,122 @@ def _ratio_history(
     )
 
 
+# ---------- 现成 ERP / 股债利差源 (不再本地拼两条腿) ----------
+
+# 乐咕乐股股债利差 (沪深300): 页面给出 CSRF, API 的 token 是当天日期的 md5,
+# 两者都是公开值、无需登录。字段 peSpread 为小数 (0.0631 = 6.31 个百分点)。
+_LG_ERP_PAGE = "https://legulegu.com/stockdata/equity-bond-spread"
+_LG_ERP_URL = "https://legulegu.com/api/stockdata/equity-bond-spread"
+_LG_ERP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+    "Referer": _LG_ERP_PAGE,
+}
+# eco3min 的 S&P500 ERP CSV: 公开直链, 无 API key, 列为 date/equity_risk_premium
+# (百分点, 可为负); 底层基于 Shiller ie_data.xls, 约每月更新一次。
+_ERP_CSV_URL = "https://eco3min.fr/dataset/equity-risk-premium.csv"
+_ERP_TIMEOUT = 20.0
+
+
+def _lg_erp_rows() -> list[dict]:
+    """乐咕乐股股债利差原始记录; 单独拆出便于测试 monkeypatch 与错误提示."""
+    session = _requests().Session()
+    page = session.get(_LG_ERP_PAGE, headers=_LG_ERP_HEADERS, timeout=_ERP_TIMEOUT)
+    page.raise_for_status()
+    match = re.search(r'<meta\s+name="_csrf"\s+content="([^"]+)"', page.text)
+    if match is None:
+        raise RuntimeError("乐咕乐股页面缺少 _csrf 令牌 (可能已改版或被拦截)")
+    token = md5(datetime.now().date().isoformat().encode("utf-8")).hexdigest()
+    r = session.get(
+        _LG_ERP_URL,
+        params={"token": token, "code": "000300.SH"},
+        cookies=page.cookies,
+        headers={**_LG_ERP_HEADERS, "X-CSRF-Token": match.group(1)},
+        timeout=_ERP_TIMEOUT,
+    )
+    r.raise_for_status()
+    rows = (r.json() or {}).get("data")
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("乐咕乐股股债利差返回空序列")
+    return rows
+
+
+def _lg_erp_history(
+    p: ParsedSymbol, start_date: str, end_date: str | None = None
+) -> pd.DataFrame:
+    """乐咕乐股日频股债利差 → 平K线; peSpread 小数换算成百分点."""
+    from .. import index_erp
+
+    preset = index_erp.preset_for_index(p.yahoo)
+    if preset is None or preset.source != "legulegu":
+        raise ValueError(f"{p.yahoo}: 不是乐咕乐股 ERP 指数")
+    df = pd.DataFrame(_lg_erp_rows())
+    if df.empty or not {"date", "peSpread"} <= set(df.columns):
+        raise RuntimeError(f"{p.yahoo}: 乐咕乐股股债利差缺少必要字段")
+    out = pd.DataFrame(
+        {
+            "date": pd.to_datetime(df["date"], errors="coerce"),
+            "close": pd.to_numeric(df["peSpread"], errors="coerce") * 100.0,
+        }
+    )
+    out = out.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last")
+    if out.empty:
+        raise RuntimeError(f"{p.yahoo}: 乐咕乐股股债利差全部为缺失值")
+    return _slice_range(_flat_ohlc(out.sort_values("date")), start_date, end_date)
+
+
+def _erp_csv_history(
+    p: ParsedSymbol, start_date: str, end_date: str | None = None
+) -> pd.DataFrame:
+    """eco3min 月频 ERP CSV → 平K线 (已是百分点, 负值原样保留)."""
+    from .. import index_erp
+
+    preset = index_erp.preset_for_index(p.yahoo)
+    if preset is None or preset.source != "eco3min":
+        raise ValueError(f"{p.yahoo}: 不是 eco3min ERP 指数")
+    r = _requests().get(_ERP_CSV_URL, timeout=_ERP_TIMEOUT)
+    r.raise_for_status()
+    try:
+        raw = pd.read_csv(io.StringIO(r.text))
+    except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise RuntimeError(f"ERP CSV 无法解析: {exc}") from exc
+    if "equity_risk_premium" not in raw.columns or "date" not in raw.columns:
+        raise RuntimeError("ERP CSV 缺少 date/equity_risk_premium 列")
+    out = pd.DataFrame(
+        {
+            "date": pd.to_datetime(raw["date"], errors="coerce"),
+            "close": pd.to_numeric(raw["equity_risk_premium"], errors="coerce"),
+        }
+    )
+    out = out.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last")
+    if out.empty:
+        raise RuntimeError(f"{p.yahoo}: ERP CSV 返回空序列")
+    return _slice_range(_flat_ohlc(out.sort_values("date")), start_date, end_date)
+
+
+def _erp_history(
+    p: ParsedSymbol, start_date: str, end_date: str | None = None
+) -> pd.DataFrame:
+    """按预设 source 路由到现成 ERP 源 (无第二数据源)."""
+    from .. import index_erp
+
+    preset = index_erp.preset_for_index(p.yahoo)
+    if preset is None:
+        raise ValueError(f"{p.yahoo}: 未配置 ERP 预设")
+    if preset.source == "legulegu":
+        return _lg_erp_history(p, start_date, end_date)
+    if preset.source == "eco3min":
+        return _erp_csv_history(p, start_date, end_date)
+    raise ValueError(f"{p.yahoo}: 未知 ERP 数据源 {preset.source}")
+
+
 class IndexProvider(Provider):
     """宏观/风险指数域: 中国指数 akshare 优先, 其余 yfinance 主源 + 新浪兜底.
 
     商品期货 (futures 字段) 与水泥网 (ccement 字段) 为各自专属源, 无兜底;
     恒生官方 API (hsi 字段) 同理, 官网零鉴权但仅约 5 年滚动窗口;
     Cameco 铀价 (cameco 字段) 为月频专属源, 无第二数据源;
-    FRED 信用利差/国债利差 (fred 字段) 为日频专属源, 无第二数据源。
+    FRED 信用利差/国债利差 (fred 字段) 为日频专属源, 无第二数据源;
+    现成 ERP (erp 字段) 按预设走乐咕乐股/eco3min 专属源, 无第二数据源。
     """
 
     name = "index"
@@ -508,8 +624,11 @@ class IndexProvider(Provider):
         def fr():
             return _fred_history(p, start_date, end_date)
 
+        def er():
+            return _erp_history(p, start_date, end_date)
+
         # 健康观测按 source id 归并; 这些是局部 lambda 样式的包装函数,
-        # 函数名 (ak/yf/cc/hs/ft/cm/rt/fr) 无法反推来源, 显式打标。
+        # 函数名 (ak/yf/cc/hs/ft/cm/rt/fr/er) 无法反推来源, 显式打标。
         for _fn, _sid in (
             (ak, "akshare_em"),
             (yf, "yfinance"),
@@ -519,12 +638,16 @@ class IndexProvider(Provider):
             (cm, "cameco"),
             (rt, "ratio"),
             (fr, "fred"),
+            (er, "erp"),
         ):
             _fn.__source_id__ = _sid
 
         # 派生比率指数: 目录带 ratio 字段, 由两条腿计算 (无独立行情源)
         if _catalog(p).get("ratio"):
             return [rt]
+        # 现成 ERP: 目录带 erp 字段, 数据商直接给结果 (无第二数据源)
+        if _catalog(p).get("erp"):
+            return [er]
         # FRED 信用利差: 目录带 fred 字段, 专属源 (无第二数据源)
         if _catalog(p).get("fred"):
             return [fr]

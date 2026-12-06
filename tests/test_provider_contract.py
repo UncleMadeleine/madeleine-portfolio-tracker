@@ -43,6 +43,7 @@ _ALLOWED = {
         "hsi",
         "cameco",
         "fred",
+        "erp",
     },
 }
 
@@ -74,7 +75,21 @@ def test_cn_and_crypto_source_ids_are_known():
 
 
 @pytest.mark.parametrize(
-    "key", ["DXY", "VIX", "SPX", "HSI", "HSTECH", "CEMPI", "AU", "URANIUM", "HY_OAS", "US10Y2Y"]
+    "key",
+    [
+        "DXY",
+        "VIX",
+        "SPX",
+        "HSI",
+        "HSTECH",
+        "CEMPI",
+        "AU",
+        "URANIUM",
+        "HY_OAS",
+        "US10Y2Y",
+        "CSI300_ERP",
+        "SP500_ERP",
+    ],
 )
 def test_index_source_ids_are_known(key: str):
     provider = IndexProvider()

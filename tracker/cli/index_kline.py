@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from .. import prices
+from .. import index_erp, prices
 from ..paths import var_dir
-from ..symbols import INDEX_CATALOG, index_groups, index_label, parse
+from ..symbols import INDEX_CATALOG, index_allows_nonpositive, index_groups, index_label, parse
 from ._common import _finish_with_error, _print_json
 from ._kline_common import output_kline
 
@@ -43,10 +43,15 @@ def cmd_index_kline(args) -> None:
         noun="指数K线图",
         warn_prefix=f"{p.yahoo} ({label})",
         extra_json={"name": label},
-        # FRED 国债/信用利差可出现 0 或负值 (10Y-2Y 倒挂), 不能按股票价格清洗
-        allow_nonpositive=bool(INDEX_CATALOG[p.yahoo[3:]].get("fred")),
-        reference=0.0 if p.yahoo in ("IX.US10Y2Y", "IX.US10Y3M") else None,
-        reference_label="倒挂分界" if p.yahoo in ("IX.US10Y2Y", "IX.US10Y3M") else None,
+        # FRED 利差与现成 ERP 可出现 0 或负值, 不能按股票价格清洗
+        allow_nonpositive=index_allows_nonpositive(p.yahoo[3:]),
+        reference=0.0
+        if p.yahoo in ("IX.US10Y2Y", "IX.US10Y3M")
+        or index_erp.preset_for_index(p.yahoo) is not None
+        else None,
+        reference_label="倒挂分界"
+        if p.yahoo in ("IX.US10Y2Y", "IX.US10Y3M")
+        else ("股债平衡线" if index_erp.preset_for_index(p.yahoo) is not None else None),
     )
 
 

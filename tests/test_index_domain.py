@@ -1079,3 +1079,204 @@ def test_cn_indices_have_yf_fallback_code():
     for key, entry in INDEX_CATALOG.items():
         if "ak" in entry:
             assert entry.get("yf"), f"IX.{key} 声明 akshare 优先但没有 yfinance 兜底代码"
+
+
+# ---------- 现成 ERP / 股债利差 (单序列, 非两条腿组装) ----------
+
+
+def test_erp_catalog_entries_parse_to_index_domain():
+    erp_keys = [k for k, e in INDEX_CATALOG.items() if "erp" in e]
+    assert erp_keys == ["CSI300_ERP", "SP500_ERP"]
+    for key in erp_keys:
+        p = parse(f"IX.{key}")
+        assert p.type == "index"
+        assert p.market is Market.INDEX
+        entry = INDEX_CATALOG[key]
+        assert not (
+            {"ak", "yf", "ccement", "futures", "hsi", "cameco", "fred", "ratio"}
+            & set(entry)
+        )
+        assert entry["currency"] == "%"
+
+
+def test_erp_source_chain_is_exclusive():
+    provider = IndexProvider()
+    for key in ("CSI300_ERP", "SP500_ERP"):
+        chains = provider.history_sources(parse(f"IX.{key}"), "2025-01-01", None)
+        assert [f.__name__ for f in chains] == ["er"]
+        assert chains[0].__source_id__ == "erp"
+
+
+def test_index_allows_nonpositive_only_for_spreads_and_erp():
+    from tracker.symbols import index_allows_nonpositive
+
+    assert index_allows_nonpositive("US10Y2Y")
+    assert index_allows_nonpositive("CSI300_ERP")
+    assert index_allows_nonpositive("SP500_ERP")
+    assert not index_allows_nonpositive("DXY")
+    assert not index_allows_nonpositive("CSI300")
+
+
+def test_lg_erp_rows_uses_public_token_and_page_csrf(monkeypatch):
+    """乐咕 API: token=md5(日期) + 页面 CSRF, 免登录; 代码错位会拿到别的利差."""
+    from tracker.providers import index as idx_mod
+
+    calls = []
+
+    class Resp(_FakeResp):
+        cookies = {}
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            calls.append({"url": url, "kwargs": kwargs})
+            if url == idx_mod._LG_ERP_PAGE:
+                return Resp(None, text='<meta name="_csrf" content="csrf-xyz">')
+            return Resp({"data": [{"date": "2026-12-04", "peSpread": 0.0631}]})
+
+    class FakeRequests:
+        @staticmethod
+        def Session():
+            return FakeSession()
+
+    monkeypatch.setattr(idx_mod, "_requests", FakeRequests)
+    rows = idx_mod._lg_erp_rows()
+    assert rows[0]["peSpread"] == pytest.approx(0.0631)
+    assert calls[0]["url"] == idx_mod._LG_ERP_PAGE
+    assert calls[1]["url"] == idx_mod._LG_ERP_URL
+    assert calls[1]["kwargs"]["params"]["code"] == "000300.SH"
+    assert len(calls[1]["kwargs"]["params"]["token"]) == 32  # md5 hex
+    assert calls[1]["kwargs"]["headers"]["X-CSRF-Token"] == "csrf-xyz"
+
+
+def test_lg_erp_rows_rejects_missing_csrf(monkeypatch):
+    from tracker.providers import index as idx_mod
+
+    class FakeRequests:
+        @staticmethod
+        def Session():
+            class S:
+                def get(self, url, **kwargs):
+                    return _FakeResp(None, text="<html>拦截页</html>")
+
+            return S()
+
+    monkeypatch.setattr(idx_mod, "_requests", FakeRequests)
+    with pytest.raises(RuntimeError, match="_csrf"):
+        idx_mod._lg_erp_rows()
+
+
+def test_lg_erp_history_converts_pe_spread_to_percentage_points(monkeypatch):
+    """peSpread 小数 ×100 → 百分点; 平K线, 重复日期保留最后一条, 窗口本地切."""
+    from tracker.providers import index as idx_mod
+
+    rows = [
+        {"date": "2026-12-02", "peSpread": 0.0610},
+        {"date": "2026-12-03", "peSpread": 0.0620},
+        {"date": "2026-12-04", "peSpread": 0.0631},
+        {"date": "2026-12-04", "peSpread": 0.0632},
+    ]
+    monkeypatch.setattr(idx_mod, "_lg_erp_rows", lambda: rows)
+    df = idx_mod._lg_erp_history(parse("IX.CSI300_ERP"), "2026-12-03", None)
+    assert list(df.columns) == ["date", "open", "high", "low", "close", "volume"]
+    assert [d.strftime("%Y-%m-%d") for d in df["date"]] == [
+        "2026-12-03",
+        "2026-12-04",
+    ]
+    assert df["close"].tolist() == pytest.approx([6.20, 6.32])
+    assert (df["open"] == df["close"]).all()
+    assert (df["high"] == df["low"]).all()
+    assert (df["volume"] == 0).all()
+
+    monkeypatch.setattr(idx_mod, "_lg_erp_rows", lambda: [])
+    with pytest.raises(RuntimeError, match="缺少必要字段"):
+        idx_mod._lg_erp_history(parse("IX.CSI300_ERP"), "2026-12-01", None)
+
+
+_ERP_CSV = (
+    "date,earnings_yield,treasury_10y,equity_risk_premium\n"
+    "2026-10-01,3.82,4.10,-0.28\n"
+    "2026-11-01,.,.,.\n"
+    "2026-12-01,3.99,5.07,-1.08\n"
+)
+
+
+def test_erp_csv_history_parses_negative_values(monkeypatch):
+    """eco3min CSV → 平K线; 缺失值丢弃, 负 ERP 原样保留, end_date 闭区间."""
+    from tracker.providers import index as idx_mod
+
+    calls = []
+    monkeypatch.setattr(idx_mod, "_requests", _fake_fred_requests(_ERP_CSV, calls))
+    df = idx_mod._erp_csv_history(
+        parse("IX.SP500_ERP"), "2026-10-01", "2026-12-01"
+    )
+    assert list(df.columns) == ["date", "open", "high", "low", "close", "volume"]
+    assert [d.strftime("%Y-%m-%d") for d in df["date"]] == [
+        "2026-10-01",
+        "2026-12-01",
+    ]
+    assert df["close"].tolist() == pytest.approx([-0.28, -1.08])
+    row = df.iloc[-1]
+    assert row["open"] == row["high"] == row["low"] == row["close"]
+    assert calls[0]["url"] == idx_mod._ERP_CSV_URL
+
+    monkeypatch.setattr(
+        idx_mod,
+        "_requests",
+        _fake_fred_requests("date,equity_risk_premium\n2026-10-01,.\n", []),
+    )
+    with pytest.raises(RuntimeError, match="空序列"):
+        idx_mod._erp_csv_history(parse("IX.SP500_ERP"), "2026-10-01", None)
+
+
+def test_erp_presets_reference_known_indices_and_overlay_labels():
+    from tracker import index_erp, index_overlays
+
+    assert [p.symbol for p in index_erp.ERP_PRESETS] == [
+        "IX.CSI300_ERP",
+        "IX.SP500_ERP",
+    ]
+    for preset in index_erp.ERP_PRESETS:
+        entry = INDEX_CATALOG[preset.symbol[3:]]
+        assert entry["erp"] == preset.key
+        assert entry["currency"] == "%"
+        assert index_erp.preset_for_index(preset.symbol) is preset
+        assert index_erp.preset_for_label(preset.label) is preset
+    labels = index_overlays.overlay_option_labels()
+    assert labels[0] == "无"
+    assert len(labels) == len(set(labels))
+    assert set(index_erp.overlay_labels()) <= set(labels)
+
+
+def test_build_series_overlay_accepts_erp_preset_with_negative_values():
+    from tracker import index_erp, index_overlays
+
+    preset = index_erp.preset_for_index("IX.SP500_ERP")
+    assert preset is not None
+    main = _fake_index_history_df(freq="D", n=4)
+    series = pd.DataFrame(
+        {
+            "date": main["date"],
+            "open": [-0.5, -0.2, 0.1, 0.4],
+            "high": [-0.5, -0.2, 0.1, 0.4],
+            "low": [-0.5, -0.2, 0.1, 0.4],
+            "close": [-0.5, -0.2, 0.1, 0.4],
+            "volume": 0.0,
+        }
+    )
+    overlay = index_overlays.build_series_overlay(main, series, preset)
+    assert overlay["symbol"] == "IX.SP500_ERP"
+    assert overlay["unit"] == "%"
+    assert [p["value"] for p in overlay["data"]] == [-0.5, -0.2, 0.1, 0.4]
+
+
+def test_get_index_history_keeps_negative_erp_values(monkeypatch):
+    df = _signed_index_frame()
+
+    def fake_get_history(symbol, months=12, start_date=None, end_date=None, **kw):
+        return df.copy()
+
+    monkeypatch.setattr("tracker.prices.get_history", fake_get_history)
+    out = prices.get_index_history(
+        "IX.CSI300_ERP", months=6, start_date="2026-01-01"
+    )
+    assert out["close"].tolist() == pytest.approx([-0.40, -0.20, 0.0, 0.15])

@@ -17,7 +17,9 @@ def _recent_days(n: int = 30) -> pd.DatetimeIndex:
 def _mock_ttm_chain(monkeypatch, fetchers, chain=()):
     """把 TTM 源链缩成测试指定的顺序; 禁用缓存/真实网络."""
     monkeypatch.setattr(
-        valuation, "_read_ttm_fallback", lambda symbol: valuation._MISSING
+        valuation,
+        "_read_ttm_fallback",
+        lambda symbol, **kwargs: valuation._MISSING,
     )
     monkeypatch.setattr(
         valuation, "_write_ttm_fallback", lambda *a, **kw: None
@@ -300,7 +302,7 @@ class TestSnapshot:
     ):
         """兜底源已确认无数据时, 6h 内不再重复请求长桥/EODHD."""
         monkeypatch.setattr(
-            valuation, "_read_ttm_fallback", lambda symbol: None
+            valuation, "_read_ttm_fallback", lambda symbol, **kwargs: None
         )
         monkeypatch.setattr(
             valuation,
@@ -313,6 +315,107 @@ class TestSnapshot:
         )
         out = valuation.fetch_dividend_yields(["AAPL"])
         assert out == {"AAPL": None}
+
+    def test_ttm_signature_changes_with_source_switches(self, monkeypatch):
+        """切换 use_longport 等可用性开关后, 旧 TTM 缓存必须失效."""
+        import tracker.eodhd as eodhd_mod
+        import tracker.source_order as source_order_mod
+        import tracker.storage as storage_mod
+
+        monkeypatch.setattr(source_order_mod, "signature", lambda: "abc")
+        monkeypatch.setattr(
+            eodhd_mod,
+            "load_config",
+            lambda: {"quotes": "fallback", "fundamentals": "fallback"},
+        )
+        monkeypatch.setattr(eodhd_mod, "available", lambda cfg=None: True)
+        monkeypatch.setattr(
+            storage_mod,
+            "load_settings",
+            lambda *a, **kw: {"use_ibkr": False, "use_longport": False},
+        )
+        first = valuation._source_order_signature()
+        monkeypatch.setattr(
+            storage_mod,
+            "load_settings",
+            lambda *a, **kw: {"use_ibkr": False, "use_longport": True},
+        )
+        assert valuation._source_order_signature() != first
+
+    def test_unavailable_applicable_source_skips_negative_cache(
+        self, monkeypatch
+    ):
+        """源覆盖该代码但本次没参与 (未登录/未连 Gateway), 不能写 6h 否定缓存."""
+        writes: list[tuple] = []
+        monkeypatch.setattr(valuation, "_source_order_signature", lambda: "sig")
+        monkeypatch.setattr(
+            valuation,
+            "_read_ttm_fallback",
+            lambda symbol, **kwargs: valuation._MISSING,
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_write_ttm_fallback",
+            lambda *a, **kw: writes.append(a),
+        )
+        monkeypatch.setattr(
+            valuation, "_dividend_chain", lambda domain: ["yfinance", "longport"]
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_TTM_SOURCE_FETCHERS",
+            {
+                "yfinance": lambda symbols, **kw: {s: None for s in symbols},
+                "longport": lambda symbols, **kw: {},
+            },
+        )
+        # 只有 longport 覆盖 AAPL; 它本次无响应 (例如尚未登录)
+        monkeypatch.setattr(
+            valuation,
+            "_ttm_source_applicable",
+            lambda source, symbol, flags: source == "longport",
+        )
+        out = valuation.fetch_dividend_yields(["AAPL"])
+        assert out == {"AAPL": None}
+        assert writes == []
+
+    def test_confirmed_no_data_still_writes_negative_cache(
+        self, monkeypatch
+    ):
+        """所有覆盖该代码的源都已响应无数据时才写否定缓存."""
+        writes: list[tuple] = []
+        monkeypatch.setattr(valuation, "_source_order_signature", lambda: "sig")
+        monkeypatch.setattr(
+            valuation,
+            "_read_ttm_fallback",
+            lambda symbol, **kwargs: valuation._MISSING,
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_write_ttm_fallback",
+            lambda *a, **kw: writes.append(a),
+        )
+        monkeypatch.setattr(
+            valuation, "_dividend_chain", lambda domain: ["yfinance", "longport"]
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_TTM_SOURCE_FETCHERS",
+            {
+                "yfinance": lambda symbols, **kw: {s: None for s in symbols},
+                "longport": lambda symbols, **kw: {s: None for s in symbols},
+            },
+        )
+        monkeypatch.setattr(
+            valuation,
+            "_ttm_source_applicable",
+            lambda source, symbol, flags: True,
+        )
+        out = valuation.fetch_dividend_yields(["AAPL"])
+        assert out == {"AAPL": None}
+        assert len(writes) == 1
+        assert writes[0][1] is None
+        assert writes[0][2] == "none"
 
     def test_fill_ttm_yield_reuses_fallback_chain(self, monkeypatch):
         from tracker.valuation import ValuationSnapshot

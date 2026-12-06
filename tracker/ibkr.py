@@ -144,6 +144,21 @@ def reset() -> None:
                 pass
 
 
+def has_connection() -> bool:
+    """当前进程是否持有可用的 IBKR 连接 (不建立新连接).
+
+    供 TTM 股息率兜底等场景判断: ``use_ibkr`` 关闭但本进程刚为行情连过
+    Gateway 时, 仍然值得尝试 generic tick 456; 判断失败也不应改变连接状态。
+    """
+    client = _client
+    if client is None:
+        return False
+    try:
+        return bool(client.isConnected())
+    except Exception:  # noqa: BLE001 - 连接对象状态异常按未连接处理
+        return False
+
+
 def _ib_module():
     try:
         import ib_async as m

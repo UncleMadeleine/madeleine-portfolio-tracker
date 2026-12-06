@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import threading
 import time
@@ -364,17 +365,123 @@ def fetch_snapshot(symbol: str, *, refresh: bool = False) -> ValuationSnapshot:
 
 
 def _source_order_signature() -> str:
-    """settings.source_order 的指纹; 用户改源顺序后旧的 TTM 兜底缓存失效."""
+    """TTM 兜底缓存指纹: 源顺序 + 各源可用性/角色开关.
+
+    只改 ``use_ibkr`` / ``use_longport``、补 EODHD token 或调整其角色时,
+    quote 链本身可能不变, 但本次实际会执行的源变了。旧负缓存若继续命中,
+    新源会在 6h 内一直不生效; 把可用性一起纳入签名即可立即失效。
+    """
+    parts: list[str] = ["order="]
     try:
         from . import source_order
 
-        return source_order.signature()
+        parts.append(source_order.signature())
     except Exception:  # noqa: BLE001 - 设置读取失败按无签名处理
-        return ""
+        pass
+    try:
+        from . import storage
+
+        settings = storage.load_settings(storage.SETTINGS_PATH)
+        parts.append(f"ibkr={int(bool(settings.get('use_ibkr')))}")
+        parts.append(f"lp={int(bool(settings.get('use_longport')))}")
+    except Exception:  # noqa: BLE001 - 设置文件不可用时忽略开关
+        pass
+    try:
+        from . import eodhd as eodhd_mod
+
+        cfg = eodhd_mod.load_config()
+        parts.append(f"eod={int(eodhd_mod.available(cfg))}")
+        parts.append(f"eq={cfg.get('quotes')}")
+        parts.append(f"ef={cfg.get('fundamentals')}")
+    except Exception:  # noqa: BLE001 - EODHD 未安装/配置损坏时忽略角色
+        pass
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:12]
 
 
-def _read_ttm_fallback(symbol: str):
-    """读 TTM 兜底缓存; 未命中/载荷损坏/源顺序已变返回 _MISSING.
+def _ttm_source_config() -> dict[str, bool]:
+    """本次 TTM 取数可实际参与的源 (开关、凭据、已有连接).
+
+    ``use_ibkr`` / ``use_longport`` 关闭时源链里仍会列出该源, 但 fetcher 会
+    直接返回空。判断否定缓存时要区分「源没参与」与「源参与但这次没拿到」。
+    """
+    flags = {"longport": False, "ibkr": False, "eodhd": False}
+    try:
+        from . import storage
+
+        settings = storage.load_settings(storage.SETTINGS_PATH)
+        flags["longport"] = bool(settings.get("use_longport"))
+        flags["ibkr"] = bool(settings.get("use_ibkr"))
+    except Exception:  # noqa: BLE001 - 设置不可用时按开关关闭处理
+        pass
+    try:
+        from . import longport
+
+        flags["longport"] = flags["longport"] or longport.has_context()
+    except Exception:  # noqa: BLE001 - 长桥未安装按不可用处理
+        pass
+    try:
+        from . import ibkr
+
+        flags["ibkr"] = flags["ibkr"] or ibkr.has_connection()
+    except Exception:  # noqa: BLE001 - IBKR 未安装按不可用处理
+        pass
+    try:
+        from . import eodhd as eodhd_mod
+
+        cfg = eodhd_mod.load_config()
+        flags["eodhd"] = bool(
+            eodhd_mod.available(cfg)
+            and eodhd_mod.fundamentals_mode(cfg) != "off"
+        )
+    except Exception:  # noqa: BLE001 - EODHD 未配置按不可用处理
+        pass
+    return flags
+
+
+def _ttm_source_applicable(
+    source: str, symbol: str, flags: dict[str, bool]
+) -> bool:
+    """该源理论上能覆盖此代码 (不等于本次一定拿到数据).
+
+    用于区分「源确实不覆盖该市场」(可以写否定缓存) 与「源覆盖但当前不可用」
+    (登录/Gateway/限流等临时状态, 不能把否定结果缓存 6h)。
+    """
+    if source == "yfinance":
+        return True
+    try:
+        p = parse(symbol)
+    except ValueError:
+        return False
+    if p.type not in ("global", "cn"):
+        return False
+    if source == "longport":
+        if not flags.get("longport"):
+            return False
+        if p.is_b_share or p.market is Market.SG:
+            return False
+        from . import longport
+
+        return bool(longport.yahoo_to_longport(p.yahoo))
+    if source == "ibkr":
+        if not flags.get("ibkr"):
+            return False
+        return p.market not in (
+            Market.CN,
+            Market.BJ,
+            Market.CRYPTO,
+            Market.INDEX,
+        )
+    if source == "eodhd":
+        if not flags.get("eodhd"):
+            return False
+        from . import eodhd as eodhd_mod
+
+        return bool(eodhd_mod.yahoo_to_eodhd(p.yahoo))
+    return False
+
+
+def _read_ttm_fallback(symbol: str, sig: str | None = None):
+    """读 TTM 兜底缓存; 未命中/载荷损坏/源状态已变返回 _MISSING.
 
     区分「缓存了 None」(确认无数据) 与未命中; 旧版载荷没有 sig 字段,
     按未命中处理, 让新配置的源顺序立即生效。
@@ -384,7 +491,8 @@ def _read_ttm_fallback(symbol: str):
     )
     if not isinstance(payload, dict) or not payload.get("checked"):
         return _MISSING
-    if payload.get("sig") != _source_order_signature():
+    expected = _source_order_signature() if sig is None else sig
+    if payload.get("sig") != expected:
         return _MISSING
     value = payload.get("value")
     if value is None:
@@ -393,7 +501,9 @@ def _read_ttm_fallback(symbol: str):
     return parsed if parsed is not None else _MISSING
 
 
-def _write_ttm_fallback(symbol: str, value: float | None, source: str) -> None:
+def _write_ttm_fallback(
+    symbol: str, value: float | None, source: str, sig: str | None = None
+) -> None:
     """写 TTM 兜底缓存 (含确认无数据的 None)."""
     cache_mod.set_json_cached(
         f"{_TTM_FALLBACK_KEY}{symbol}",
@@ -401,7 +511,7 @@ def _write_ttm_fallback(symbol: str, value: float | None, source: str) -> None:
             "value": value,
             "checked": True,
             "source": source,
-            "sig": _source_order_signature(),
+            "sig": _source_order_signature() if sig is None else sig,
         },
     )
 
@@ -616,6 +726,8 @@ def _fallback_ttm_yields(
             unique.append(canonical)
 
     skip = set(skip_sources or ())
+    cache_sig = _source_order_signature()
+    source_flags = _ttm_source_config()
     by_domain: dict[str, list[str]] = {}
     results: dict[str, float | None] = {}
     for sym in unique:
@@ -623,7 +735,7 @@ def _fallback_ttm_yields(
         if domain is None:
             continue
         if not refresh:
-            cached = _read_ttm_fallback(sym)
+            cached = _read_ttm_fallback(sym, sig=cache_sig)
             if cached is not _MISSING:
                 results[sym] = cached
                 continue
@@ -632,6 +744,9 @@ def _fallback_ttm_yields(
     attempted: set[str] = set()
     # 某个源明确报错 (网络/限流/可选依赖问题) 的代码: 本轮不写负缓存, 下次重试
     failed: set[str] = set()
+    # 源本该覆盖该代码, 但本次没有任何响应 (未登录/未连 Gateway/限流等):
+    # 链尚未走完, 不能把「没拿到」写成 6h 否定缓存。
+    incomplete: set[str] = set()
 
     for domain, domain_symbols in by_domain.items():
         pending = list(domain_symbols)
@@ -643,24 +758,35 @@ def _fallback_ttm_yields(
             fetcher = _TTM_SOURCE_FETCHERS.get(source)
             if fetcher is None:
                 continue
+            pending_before = list(pending)
             try:
-                values = fetcher(pending, refresh=refresh)
+                values = fetcher(pending_before, refresh=refresh)
             except Exception:  # noqa: BLE001 - 单源异常继续尝试后续源
-                failed.update(pending)
+                failed.update(pending_before)
                 continue
             for sym, value in values.items():
-                if sym not in pending:
+                if sym not in pending_before:
                     continue
                 attempted.add(sym)
                 if value is not None:
                     results[sym] = value
-                    _write_ttm_fallback(sym, value, source)
+                    _write_ttm_fallback(sym, value, source, sig=cache_sig)
+            for sym in pending_before:
+                if sym not in values and _ttm_source_applicable(
+                    source, sym, source_flags
+                ):
+                    incomplete.add(sym)
             pending = [s for s in pending if s not in results]
-        # 该域链走完后, 已响应但无数据的代码写入负缓存
+        # 该域链走完后, 已响应但无数据的代码写入负缓存;
+        # 若仍有覆盖该代码的源未参与, 保留未命中状态等下一轮重试。
         for sym in pending:
-            if sym in attempted and sym not in failed:
+            if (
+                sym in attempted
+                and sym not in failed
+                and sym not in incomplete
+            ):
                 results[sym] = None
-                _write_ttm_fallback(sym, None, "none")
+                _write_ttm_fallback(sym, None, "none", sig=cache_sig)
 
     return {
         raw: results.get(canonical_by_raw[raw]) for raw in raw_symbols

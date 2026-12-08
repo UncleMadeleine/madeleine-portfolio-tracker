@@ -39,6 +39,8 @@ from .providers.base import Quote
 from .symbols import Market, _is_us_preferred, parse, type_for_symbol
 from .symbol_migrations import migrate_symbol
 from .util import finite_float as _f
+from .util import non_negative_float as _non_negative
+from .util import positive_float as _positive
 
 # 用户真实配置落数据目录 (源码树即仓库根; pip 安装后 ~/.tracker/longport.json);
 # 模板随包分发, env LONGPORT_CONFIG 优先于两者
@@ -495,12 +497,7 @@ def _calc_index_longport(
             value = float(getattr(r, attr, None))
         except (TypeError, ValueError):
             value = None
-        valid = (
-            value is not None
-            and math.isfinite(value)
-            and (value >= 0 if allow_zero else value > 0)
-        )
-        out[sym] = value if valid else None
+        out[sym] = _non_negative(value) if allow_zero else _positive(value)
     return out
 
 

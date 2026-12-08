@@ -16,11 +16,11 @@ services.watchlist 在组装视图时即时计算 (rules.metric_value_for_quote)
 
 from __future__ import annotations
 
-import math
 from concurrent.futures import ThreadPoolExecutor
 
 from . import cache as cache_mod
 from . import yahoo_data
+from .util import finite_float
 
 _METRICS_TTL = 21600  # 秒 (6h); book_value 属低频报表数据
 #: 单批基本面并发上限: 既要避免逐代码串行太慢, 也要避免一次打满 Yahoo
@@ -49,14 +49,10 @@ def _fund_metrics(symbols: list[str]) -> dict[str, dict[str, float | None]]:
         row = yahoo_data.metrics_from_info(sym, data)
         if row is None:
             return sym, None, None  # 有响应但字段不完整: 确认无数据
-        vals: dict[str, float | None] = {}
-        for key in ("book_value", "market_cap"):
-            v = row.get(key)
-            try:
-                f = float(v) if v is not None else None
-            except (TypeError, ValueError):
-                f = None
-            vals[key] = f if f is not None and math.isfinite(f) else None
+        vals: dict[str, float | None] = {
+            key: finite_float(row.get(key))
+            for key in ("book_value", "market_cap")
+        }
         return sym, vals, None
 
     out: dict[str, dict[str, float | None]] = {}

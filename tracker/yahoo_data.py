@@ -16,13 +16,12 @@
 
 from __future__ import annotations
 
-import math
 import sys
 
 import pandas as pd
 
 from .deps import yfinance as _yf
-from .util import with_timeout
+from .util import finite_float, with_timeout
 
 
 def reset_yfinance_response_cache(*, collect: bool = False) -> bool:
@@ -134,14 +133,6 @@ def info(symbol: str) -> dict:
         reset_yfinance_response_cache()
 
 
-def _finite(value: object) -> float | None:
-    try:
-        f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return f if math.isfinite(f) else None
-
-
 def _ttm_dividend_yield_pct(data: dict) -> float | None:
     """Yahoo info → TTM 股息率 (百分数); 无可靠字段返回 None.
 
@@ -150,14 +141,14 @@ def _ttm_dividend_yield_pct(data: dict) -> float | None:
     缺失时用 ``trailingAnnualDividendRate ÷ 现价`` 计算; 两者都没有则返回
     None, 不回退到前瞻口径。
     """
-    trailing = _finite(data.get("trailingAnnualDividendYield"))
+    trailing = finite_float(data.get("trailingAnnualDividendYield"))
     if trailing is not None:
         # Yahoo 该字段是小数比例, 与 dividendYield 的百分数口径不同
         return trailing * 100.0 if trailing >= 0 else None
-    rate = _finite(data.get("trailingAnnualDividendRate"))
-    price = _finite(data.get("currentPrice"))
+    rate = finite_float(data.get("trailingAnnualDividendRate"))
+    price = finite_float(data.get("currentPrice"))
     if price is None:
-        price = _finite(data.get("regularMarketPrice"))
+        price = finite_float(data.get("regularMarketPrice"))
     if rate is None or price is None or price <= 0:
         return None
     return rate / price * 100.0 if rate >= 0 else None
@@ -175,21 +166,21 @@ def metrics_from_info(symbol: str, data: dict) -> dict | None:
     """
     if not data or data.get("52WeekChange") is None:
         return None
-    five_year = _finite(data.get("fiveYearAvgDividendYield"))
+    five_year = finite_float(data.get("fiveYearAvgDividendYield"))
     return {
         "symbol": symbol,
         "currency": data.get("currency"),
-        "market_cap": _finite(data.get("marketCap")),
-        "pe_ratio": _finite(data.get("trailingPE")),
-        "forward_pe": _finite(data.get("forwardPE")),
-        "price_to_book": _finite(data.get("priceToBook")),
-        "dividend_yield": _finite(data.get("dividendYield")),
+        "market_cap": finite_float(data.get("marketCap")),
+        "pe_ratio": finite_float(data.get("trailingPE")),
+        "forward_pe": finite_float(data.get("forwardPE")),
+        "price_to_book": finite_float(data.get("priceToBook")),
+        "dividend_yield": finite_float(data.get("dividendYield")),
         # TTM 口径: 优先 trailingAnnualDividendYield, 不用前瞻 dividendYield
         "dividend_yield_ttm": _ttm_dividend_yield_pct(data),
         "dividend_yield_5y_avg": None if five_year is None else five_year / 100.0,
-        "payout_ratio": _finite(data.get("payoutRatio")),
-        "eps_ttm": _finite(data.get("trailingEps")),
-        "book_value": _finite(data.get("bookValue")),
+        "payout_ratio": finite_float(data.get("payoutRatio")),
+        "eps_ttm": finite_float(data.get("trailingEps")),
+        "book_value": finite_float(data.get("bookValue")),
     }
 
 

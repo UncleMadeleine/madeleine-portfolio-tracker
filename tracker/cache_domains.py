@@ -18,6 +18,7 @@ import pandas as pd
 
 from .symbols import Market, is_currency_code, parse
 from .util import finite_float as _finite_opt
+from .util import positive_float as _positive
 
 
 class _CacheModuleProxy:
@@ -106,12 +107,6 @@ def set_ohlc_cached(symbol: str, months: int, df: pd.DataFrame) -> None:
 # ---------- 基本面 (每股净资产) 缓存 ----------
 
 
-def _valid_fundamental(v) -> float | None:
-    """基本面数值归一: None/非有限/≤0 → None (与写入侧 _valid 同口径)."""
-    f = _finite_opt(v)
-    return f if f is not None and f > 0 else None
-
-
 def get_fundamentals_meta(
     symbols: list[str], ttl: int = 21600
 ) -> dict[str, dict]:
@@ -137,8 +132,8 @@ def get_fundamentals_meta(
         )
         for sym, bv, mc, bv_checked, mc_checked in rows:
             out[sym] = {
-                "book_value": _valid_fundamental(bv),
-                "market_cap": _valid_fundamental(mc),
+                "book_value": _positive(bv),
+                "market_cap": _positive(mc),
                 "book_value_checked": bool(bv_checked),
                 "market_cap_checked": bool(mc_checked),
             }
@@ -199,8 +194,8 @@ def set_fundamental_cached(
 
     # 与 storage._clean_rows 同口径: ±Infinity 同样不落库 (json 不认, 且
     # 6h 负缓存期内会在视图/snapshot --json 里炸出非法 JSON)
-    bv = _valid_fundamental(book_value)
-    mc = _valid_fundamental(market_cap)
+    bv = _positive(book_value)
+    mc = _positive(market_cap)
     bv_checked = (
         book_value is not None if book_value_checked is None else book_value_checked
     )
@@ -537,6 +532,17 @@ def _cache_scope() -> tuple[set[str] | None, str | None]:
     return scope, None
 
 
+def _gc_entry(keys: list, *, dry_run: bool, **extra) -> dict:
+    """缓存 GC 的单表统计项 (孤儿数/将删除数/样本)."""
+    item = {
+        "orphans": len(keys),
+        "deleted": 0 if dry_run else len(keys),
+        "sample": sorted(str(k) for k in keys)[:20],
+    }
+    item.update(extra)
+    return item
+
+
 def prune_orphans(*, dry_run: bool = False) -> dict:
     """删除当前持仓/自选之外的孤儿缓存 (可再生数据).
 
@@ -575,21 +581,12 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
             def _collect(sql: str):
                 return con.execute(sql).fetchall()
 
-            def _entry(keys: list, **extra) -> dict:
-                item = {
-                    "orphans": len(keys),
-                    "deleted": 0 if dry_run else len(keys),
-                    "sample": sorted(str(k) for k in keys)[:20],
-                }
-                item.update(extra)
-                return item
-
             q_orph = [
                 r[0]
                 for r in _collect("SELECT symbol FROM quotes")
                 if not _keep(r[0])
             ]
-            tables["quotes"] = _entry(q_orph)
+            tables["quotes"] = _gc_entry(q_orph, dry_run=dry_run)
 
             ohlc_rows = _collect("SELECT symbol, months FROM ohlc_cache")
             ohlc_orph: list[tuple[str, int]] = []
@@ -601,8 +598,9 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
                     continue
                 if not _keep(base):
                     ohlc_orph.append((str(sym), int(months)))
-            tables["ohlc_cache"] = _entry(
+            tables["ohlc_cache"] = _gc_entry(
                 [f"{s} ({m}m)" for s, m in ohlc_orph],
+                dry_run=dry_run,
                 kept_index=index_kept,
             )
 
@@ -617,14 +615,14 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
                     continue
                 if not _keep(sym):
                     json_orph.append(str(key))
-            tables["json_cache"] = _entry(json_orph)
+            tables["json_cache"] = _gc_entry(json_orph, dry_run=dry_run)
 
             fund_orph = [
                 r[0]
                 for r in _collect("SELECT symbol FROM fundamentals")
                 if not _keep(r[0])
             ]
-            tables["fundamentals"] = _entry(fund_orph)
+            tables["fundamentals"] = _gc_entry(fund_orph, dry_run=dry_run)
 
             series_orph = []
             scope_bare = {b for s in scope if (b := _cn_bare(s)) is not None}
@@ -640,7 +638,7 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
                     # 键里只有 A 股裸代码, 不能直接 parse (裸代码会被当成美股)。
                     if sym not in scope_bare:
                         series_orph.append(key)
-            tables["series_cache"] = _entry(series_orph)
+            tables["series_cache"] = _gc_entry(series_orph, dry_run=dry_run)
 
             cal_orph = []
             for (key,) in _collect("SELECT key FROM calendar_cache"):
@@ -651,7 +649,7 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
                     continue  # 哨兵键 (无有效代码) 不属于任何代码
                 if not _keep(key[2:]):
                     cal_orph.append(key)
-            tables["calendar_cache"] = _entry(cal_orph)
+            tables["calendar_cache"] = _gc_entry(cal_orph, dry_run=dry_run)
 
             if not dry_run:
                 if q_orph:
@@ -782,13 +780,6 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
             def _collect(sql: str):
                 return con.execute(sql).fetchall()
 
-            def _entry(keys: list) -> dict:
-                return {
-                    "orphans": len(keys),
-                    "deleted": 0 if dry_run else len(keys),
-                    "sample": sorted(str(k) for k in keys)[:20],
-                }
-
             # 行情/基本面/汇率: 非法数值或长期未用
             q_bad = [
                 r[0]
@@ -796,7 +787,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                 if _bad_num(r[1]) or float(r[1]) <= 0 or not r[2]
                 or now - float(r[3]) > _INVALID_QUOTE_AGE
             ]
-            tables["quotes"] = _entry(q_bad)
+            tables["quotes"] = _gc_entry(q_bad, dry_run=dry_run)
 
             f_bad = []
             for sym, bv, mcap, fetched_at in _collect(
@@ -807,18 +798,9 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                 )
                 if invalid or now - float(fetched_at) > _INVALID_FUNDAMENTALS_AGE:
                     f_bad.append(sym)
-            tables["fundamentals"] = _entry(f_bad)
+            tables["fundamentals"] = _gc_entry(f_bad, dry_run=dry_run)
 
-            fx_bad = [
-                f"{r[0]}/{r[1]}"
-                for r in _collect(
-                    "SELECT base, currency, rate, fetched_at FROM fx_rates"
-                )
-                if _bad_num(r[2])
-                or float(r[2]) <= 0
-                or now - float(r[3]) > _INVALID_FX_AGE
-            ]
-            # fx 删除条件需要 base+currency; 单独保存用于删除
+            # fx 删除条件需要 base+currency; 展示名由同一行派生, 避免重复查询
             fx_rows = [
                 (r[0], r[1])
                 for r in _collect(
@@ -828,7 +810,10 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                 or float(r[2]) <= 0
                 or now - float(r[3]) > _INVALID_FX_AGE
             ]
-            tables["fx_rates"] = _entry(fx_bad)
+            tables["fx_rates"] = _gc_entry(
+                [f"{base}/{currency}" for base, currency in fx_rows],
+                dry_run=dry_run,
+            )
 
             # K线: 损坏/过期/旧 source 签名
             ohlc_bad: list[tuple[str, int]] = []
@@ -855,7 +840,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                 if bad:
                     ohlc_bad.append((str(sym), int(months)))
                     ohlc_samples.append(f"{sym} ({months}m)")
-            tables["ohlc_cache"] = _entry(ohlc_samples)
+            tables["ohlc_cache"] = _gc_entry(ohlc_samples, dry_run=dry_run)
 
             # 序列缓存: 损坏 / 估值历史过期 / 已移出范围
             series_bad: list[str] = []
@@ -877,7 +862,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                         bad = sym not in scope or age > _INVALID_VALUATION_SERIES_AGE
                 if bad:
                     series_bad.append(key)
-            tables["series_cache"] = _entry(series_bad)
+            tables["series_cache"] = _gc_entry(series_bad, dry_run=dry_run)
 
             # JSON 快照: 损坏 / 长期未用 / 已移出范围
             json_bad: list[str] = []
@@ -902,7 +887,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                         bad = sym not in scope
                 if bad:
                     json_bad.append(key)
-            tables["json_cache"] = _entry(json_bad)
+            tables["json_cache"] = _gc_entry(json_bad, dry_run=dry_run)
 
             # 日历: 损坏 / 单票长期未用 / cn: 旧报表期
             cal_bad: list[str] = []
@@ -945,7 +930,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
                         bad = True
                 if bad:
                     cal_bad.append(key)
-            tables["calendar_cache"] = _entry(cal_bad)
+            tables["calendar_cache"] = _gc_entry(cal_bad, dry_run=dry_run)
 
             if not dry_run:
                 if q_bad:

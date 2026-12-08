@@ -502,27 +502,16 @@ def render_compare_controls(
 
         target_ccy = storage.load_portfolio()["base_currency"].upper()
         with st.spinner(f"拉取 {len(sel)} 只代码近 {cmp_months} 个月 历史市值..."):
-            if force_refresh:
-                frames, mcap_warnings, mcap_meta = cached_mcap_compare(
-                    tuple(sel),
-                    cmp_months,
-                    prefer_akshare,
-                    use_ibkr,
-                    use_longport,
-                    crypto_source,
-                    target_ccy,
-                    refresh=True,
-                )
-            else:
-                frames, mcap_warnings, mcap_meta = cached_mcap_compare(
-                    tuple(sel),
-                    cmp_months,
-                    prefer_akshare,
-                    use_ibkr,
-                    use_longport,
-                    crypto_source,
-                    target_ccy,
-                )
+            frames, mcap_warnings, mcap_meta = cached_mcap_compare(
+                tuple(sel),
+                cmp_months,
+                prefer_akshare,
+                use_ibkr,
+                use_longport,
+                crypto_source,
+                target_ccy,
+                refresh=force_refresh,
+            )
         # 汇率折算失败时 mcap 会保留原币 (warning 形如 "AAPL: USD→CNY ...,
         # 保持原币"); 摘要/标题据此标注真实币种, 不再一律宣称已统一。
         mcap_original_codes = {
@@ -541,25 +530,15 @@ def render_compare_controls(
         with st.spinner(f"拉取 {len(sel)} 只代码近 {cmp_months} 个月 K线..."):
             for s in sel:
                 try:
-                    if force_refresh:
-                        d = cached_kline(
-                            s,
-                            cmp_months,
-                            prefer_akshare,
-                            use_ibkr,
-                            use_longport,
-                            crypto_source,
-                            refresh=True,
-                        )
-                    else:
-                        d = cached_kline(
-                            s,
-                            cmp_months,
-                            prefer_akshare,
-                            use_ibkr,
-                            use_longport,
-                            crypto_source,
-                        )
+                    d = cached_kline(
+                        s,
+                        cmp_months,
+                        prefer_akshare,
+                        use_ibkr,
+                        use_longport,
+                        crypto_source,
+                        refresh=force_refresh,
+                    )
                     if d.empty:
                         compare_issues.append(f"{s}: 无有效K线数据")
                     else:
@@ -668,16 +647,21 @@ def _pick_kline_symbol(code: str) -> None:
     st.session_state["kline_last_symbol"] = None
 
 
-def _append_compare_symbol(code: str) -> None:
+def _append_compare_symbol(
+    code: str,
+    *,
+    extra_key: str = "compare_extra",
+    sel_key: str = "compare_sel",
+) -> None:
     """搜索选中 → 追加进对比代码 (multiselect 状态须在本轮该 widget 实例化前写入)."""
-    extra = st.session_state.get("compare_extra") or []
+    extra = st.session_state.get(extra_key) or []
     if code not in extra:
         extra = extra + [code]
-    st.session_state["compare_extra"] = extra
-    cur = list(st.session_state.get("compare_sel") or [])
+    st.session_state[extra_key] = extra
+    cur = list(st.session_state.get(sel_key) or [])
     if code not in cur:
         cur.append(code)
-    st.session_state["compare_sel"] = cur
+    st.session_state[sel_key] = cur
 
 
 def _render_slide_mode(
@@ -1173,14 +1157,11 @@ def render_kline_controls(
 
 def _append_crypto_compare_symbol(code: str) -> None:
     """搜索选中 → 追加进加密货币对比代码 (multiselect 状态须在实例化前写入)."""
-    extra = st.session_state.get("crypto_compare_extra") or []
-    if code not in extra:
-        extra = extra + [code]
-    st.session_state["crypto_compare_extra"] = extra
-    cur = list(st.session_state.get("crypto_compare_sel") or [])
-    if code not in cur:
-        cur.append(code)
-    st.session_state["crypto_compare_sel"] = cur
+    _append_compare_symbol(
+        code,
+        extra_key="crypto_compare_extra",
+        sel_key="crypto_compare_sel",
+    )
 
 
 def render_crypto_compare_controls(
@@ -1250,20 +1231,15 @@ def render_crypto_compare_controls(
     with st.spinner(f"拉取 {len(sel)} 个币种近 {ccmp_months} 个月 K线..."):
         for s in sel:
             try:
-                if force_refresh:
-                    d = cached_kline(
-                        s,
-                        ccmp_months,
-                        False,
-                        False,
-                        False,
-                        crypto_source,
-                        refresh=True,
-                    )
-                else:
-                    d = cached_kline(
-                        s, ccmp_months, False, False, False, crypto_source
-                    )
+                d = cached_kline(
+                    s,
+                    ccmp_months,
+                    False,
+                    False,
+                    False,
+                    crypto_source,
+                    refresh=force_refresh,
+                )
                 if d.empty:
                     crypto_issues.append(f"{s}: 无有效K线数据")
                 else:

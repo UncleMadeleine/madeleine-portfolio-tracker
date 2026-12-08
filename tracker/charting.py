@@ -41,16 +41,12 @@ from .charting_core import (  # noqa: F401 - 兼容再导出
     calc_rsi,
     calc_kdj,
     calc_boll,
-    _price_precision,
-    _candle_rows,
-    _to_line_data,
     _month_rule,
     resample_ohlc,
     PERIOD_ORDER,
     infer_native_period,
     available_periods,
     resolve_period,
-    _non_trading_days,
     summarize_ohlc,
 )
 
@@ -61,13 +57,11 @@ from .charting_plotly import (  # noqa: F401 - 兼容再导出
 
 from .charting_payload import (  # noqa: F401 - 兼容再导出
     _lwc_source,
-    _rgba,
     KLINE_COMPONENT_HTML,
     KLINE_COMPONENT_CSS,
     _LWC_COMPONENT_MODULE,
     _lwc_options,
     kline_component_js,
-    _base_payload,
     kline_payload,
     RATIO_COLOR,
     COMPARE_PALETTE,

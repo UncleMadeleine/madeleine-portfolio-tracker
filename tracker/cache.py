@@ -780,7 +780,6 @@ from .cache_domains import (  # noqa: E402,F401 - 兼容再导出
     _calendar_row_from_payload,
     _clear_table,
     _normalize_quote_currency,
-    _valid_fundamental,
     clear_fundamentals,
     clear_fx,
     clear_json_cache,

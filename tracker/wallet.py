@@ -497,6 +497,41 @@ def _symbol_for_token(symbol: str, chain: str, base_currency: str = "USD") -> st
     return f"{base}-{quote}"
 
 
+def _holding(
+    symbol: str,
+    quantity: float,
+    *,
+    chain: str,
+    source: str,
+    contract: str | None = None,
+) -> dict[str, Any]:
+    """单个链上持仓条目 (字段固定, 避免各导入路径漏字段)."""
+    return {
+        "symbol": symbol,
+        "quantity": quantity,
+        "contract": contract,
+        "source": source,
+        "chain": chain,
+    }
+
+
+def _wallet_result(
+    chain: str,
+    address: str,
+    holdings: list[dict[str, Any]],
+    errors: list[str],
+    notes: list[str],
+) -> dict[str, Any]:
+    """import_wallet 的统一返回结构."""
+    return {
+        "chain": chain,
+        "address": address,
+        "holdings": holdings,
+        "errors": errors,
+        "notes": notes,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 核心: import_wallet
 # ---------------------------------------------------------------------------
@@ -575,13 +610,12 @@ def import_wallet(
 
     if native and native["amount"] > 0:
         holdings.append(
-            {
-                "symbol": _symbol_for_token(native["symbol"], chain, base_currency),
-                "quantity": native["amount"],
-                "contract": None,
-                "source": "native",
-                "chain": chain,
-            }
+            _holding(
+                _symbol_for_token(native["symbol"], chain, base_currency),
+                native["amount"],
+                chain=chain,
+                source="native",
+            )
         )
 
     # 2. ERC-20 代币 (单个失败不阻断其余)
@@ -600,22 +634,16 @@ def import_wallet(
         if token_balance and token_balance["amount"] > 0:
             token_balance["symbol"] = info["symbol"]
             holdings.append(
-                {
-                    "symbol": _symbol_for_token(info["symbol"], chain, base_currency),
-                    "quantity": token_balance["amount"],
-                    "contract": contract,
-                    "source": "erc20",
-                    "chain": chain,
-                }
+                _holding(
+                    _symbol_for_token(info["symbol"], chain, base_currency),
+                    token_balance["amount"],
+                    chain=chain,
+                    source="erc20",
+                    contract=contract,
+                )
             )
 
-    return {
-        "chain": chain,
-        "address": addr,
-        "holdings": holdings,
-        "errors": errors,
-        "notes": [],
-    }
+    return _wallet_result(chain, addr, holdings, errors, [])
 
 
 def _import_tron(
@@ -691,15 +719,12 @@ def _import_tron(
     trx_sun = spendable_sun + staked_sun + unstaking_sun
     if trx_sun > 0:
         holdings.append(
-            {
-                "symbol": _symbol_for_token(
-                    chain_cfg["native_symbol"], chain, base_currency
-                ),
-                "quantity": trx_sun / (10 ** chain_cfg["native_decimals"]),
-                "contract": None,
-                "source": "native",
-                "chain": chain,
-            }
+            _holding(
+                _symbol_for_token(chain_cfg["native_symbol"], chain, base_currency),
+                trx_sun / (10 ** chain_cfg["native_decimals"]),
+                chain=chain,
+                source="native",
+            )
         )
     stake_notes = []
     if staked_sun > 0:
@@ -733,13 +758,13 @@ def _import_tron(
             unknown.append(contract)
             continue
         holdings.append(
-            {
-                "symbol": _symbol_for_token(info["symbol"], chain, base_currency),
-                "quantity": raw_amount / (10 ** info["decimals"]),
-                "contract": contract,
-                "source": "trc20",
-                "chain": chain,
-            }
+            _holding(
+                _symbol_for_token(info["symbol"], chain, base_currency),
+                raw_amount / (10 ** info["decimals"]),
+                chain=chain,
+                source="trc20",
+                contract=contract,
+            )
         )
     if unknown:
         skipped = ", ".join(c[:12] + "…" for c in unknown[:5])
@@ -747,13 +772,7 @@ def _import_tron(
             f"{len(unknown)} 个 TRC-20 代币不在 tokenlist, 已跳过: {skipped}"
         )
 
-    return {
-        "chain": chain,
-        "address": address,
-        "holdings": holdings,
-        "errors": errors,
-        "notes": notes,
-    }
+    return _wallet_result(chain, address, holdings, errors, notes)
 
 
 def _solana_rpc_hosts(chain_cfg: dict[str, Any]) -> list[str]:
@@ -853,15 +872,12 @@ def _import_solana(
     sol_total = sol_lamports + wsol_lamports
     if sol_total > 0:
         holdings.append(
-            {
-                "symbol": _symbol_for_token(
-                    chain_cfg["native_symbol"], chain, base_currency
-                ),
-                "quantity": sol_total / (10 ** chain_cfg["native_decimals"]),
-                "contract": None,
-                "source": "native",
-                "chain": chain,
-            }
+            _holding(
+                _symbol_for_token(chain_cfg["native_symbol"], chain, base_currency),
+                sol_total / (10 ** chain_cfg["native_decimals"]),
+                chain=chain,
+                source="native",
+            )
         )
     if wsol_lamports > 0:
         notes.append(
@@ -877,13 +893,13 @@ def _import_solana(
             continue
         decimals = bal["decimals"] if bal["decimals"] is not None else info["decimals"]
         holdings.append(
-            {
-                "symbol": _symbol_for_token(info["symbol"], chain, base_currency),
-                "quantity": bal["raw"] / (10 ** decimals),
-                "contract": mint,
-                "source": "spl",
-                "chain": chain,
-            }
+            _holding(
+                _symbol_for_token(info["symbol"], chain, base_currency),
+                bal["raw"] / (10 ** decimals),
+                chain=chain,
+                source="spl",
+                contract=mint,
+            )
         )
     if unknown:
         skipped = ", ".join(c[:12] + "…" for c in unknown[:5])
@@ -891,10 +907,4 @@ def _import_solana(
             f"{len(unknown)} 个 SPL 代币不在 tokenlist, 已跳过: {skipped}"
         )
 
-    return {
-        "chain": chain,
-        "address": address,
-        "holdings": holdings,
-        "errors": errors,
-        "notes": notes,
-    }
+    return _wallet_result(chain, address, holdings, errors, notes)

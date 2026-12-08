@@ -145,6 +145,7 @@ def test_compare_mcap_mode(compare_app, monkeypatch):
         use_longport=False,
         crypto_source="auto",
         target_currency=None,
+        refresh=False,
     ):
         captured["symbols"] = symbols
         captured["target"] = target_currency

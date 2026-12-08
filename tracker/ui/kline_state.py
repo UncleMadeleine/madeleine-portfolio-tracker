@@ -212,14 +212,9 @@ def cached_mcap_compare(
             continue
         if isinstance(d, pd.DataFrame) and not d.empty:
             frames[s] = d
-    if refresh:
-        cap_frames, warnings, meta = mcap.compare_market_caps(
-            frames, target_currency, refresh=True
-        )
-    else:
-        cap_frames, warnings, meta = mcap.compare_market_caps(
-            frames, target_currency
-        )
+    cap_frames, warnings, meta = mcap.compare_market_caps(
+        frames, target_currency, refresh=refresh
+    )
     return cap_frames, warnings, meta
 
 def clear_kline_caches() -> None:

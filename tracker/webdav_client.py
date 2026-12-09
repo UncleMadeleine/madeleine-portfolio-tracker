@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import ssl
-import tempfile
 import threading
 import time
 import urllib.error
@@ -22,7 +21,7 @@ from pathlib import Path
 from . import config
 from .paths import data_home, var_dir
 from .util import as_bool as _as_bool
-from .util import current_umask as _umask
+from .util import atomic_write_bytes
 
 CONFIG_ENV = "TRACKER_WEBDAV_CONFIG"
 CONFIG_NAME = "webdav.json"
@@ -247,27 +246,7 @@ def _ensure_collection(cfg: dict) -> None:
 
 
 def _atomic_write(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
-    )
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            mode = path.stat().st_mode & 0o7777 if path.exists() else 0o666 & ~_umask()
-            os.chmod(tmp, mode)
-        except OSError:
-            pass
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    atomic_write_bytes(path, payload)
 
 
 def _sha(body: bytes) -> str:

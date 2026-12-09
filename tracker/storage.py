@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -32,6 +31,7 @@ from .source_order import CRYPTO_SOURCE_PREFERS as CRYPTO_SOURCES
 from .symbols import parse, type_for_symbol
 from .rules import metric_for_entry as rules_metric_for_entry
 from .util import as_bool as _as_bool
+from .util import atomic_write_bytes
 from .util import current_umask as _umask
 
 # 数据文件锚定数据目录 (TRACKER_HOME > 源码树仓库根 > 平台用户目录, 见 paths.py:
@@ -252,42 +252,10 @@ def _read_json_or_recover(path: str | Path, validator=None) -> dict:
 
 def _write_json(data: dict, path: str | Path) -> None:
     """原子写: 先写同目录临时文件再 os.replace, 中断不会把原文件截断成半截 JSON。"""
-    p = Path(path)
-    # 父目录不存在 (全新安装未跑过 tracker init / TRACKER_HOME 指向未建目录)
-    # 时 mkstemp 直接 FileNotFoundError 裸 traceback; 与 cli/_common.
-    # atomic_write_text 同口径先建目录。
-    p.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
-    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        # mkstemp 建出的临时文件是 0600, os.replace 会原样带给正式文件 ——
-        # 容器内跨 UID 读 (CLI 与 Streamlit 不同用户) 会失败。按普通 open()
-        # 的语义落权限: 已存在则保留原 mode, 新建则 0666 & ~umask。
-        try:
-            os.chmod(tmp, p.stat().st_mode & 0o7777 if p.exists() else 0o666 & ~_umask())
-        except OSError:
-            pass
-        os.replace(tmp, p)
-        # fsync 父目录: 只 fsync 文件不保证 rename 的目录项落盘, 掉电后可能
-        # 表现为"最后一次保存丢了" (旧内容还在, 不会损坏)。
-        try:
-            dfd = os.open(str(p.parent), getattr(os, "O_DIRECTORY", os.O_RDONLY))
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
-        except OSError:
-            pass
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    # 用户数据额外 fsync 父目录: 只 fsync 文件不保证 rename 的目录项落盘,
+    # 掉电后可能表现为"最后一次保存丢了" (旧内容还在, 不会损坏)。
+    atomic_write_bytes(path, payload, fsync_dir=True)
 
 
 def _require_entry_list(data: dict, key: str, path: str | Path) -> list:

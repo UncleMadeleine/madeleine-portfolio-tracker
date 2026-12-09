@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 import threading
 import time
 from concurrent.futures import Future, InvalidStateError
+from pathlib import Path
 
 #: with_timeout 同时存活的守护线程上限. 阻塞型第三方调用超时后线程无法被
 #: 强杀, 只能等它自己返回; 若上游永久挂起 (TCP 半开/DNS 卡死), 无上限的
@@ -107,6 +109,65 @@ _UMASK = _read_umask()
 def current_umask() -> int:
     """当前进程 umask (导入时缓存, 运行时不再改动全局状态)."""
     return _UMASK
+
+
+def atomic_write_bytes(
+    path: str | Path,
+    payload: bytes | str,
+    *,
+    encoding: str = "utf-8",
+    newline: str | None = None,
+    fsync_dir: bool = False,
+) -> None:
+    """原子写文件: 同目录临时文件 → fsync → 保留权限 → os.replace.
+
+    写入中途中断不会留下半截文件; 目标目录不存在时自动创建。临时文件是
+    mkstemp 的 0600, 直接 replace 会让其它用户/容器内其它 UID 读不到,
+    因此落盘前按普通 open() 语义恢复权限 (已存在保留原 mode, 新建 0666 & ~umask)。
+
+    fsync_dir: 额外 fsync 父目录, 保证 rename 的目录项落盘 (掉电后不丢最后一次
+    保存)。用于持仓/自选等用户数据; 导出文件等可再生的输出可不开启。
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        if isinstance(payload, bytes):
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+        else:
+            # newline 交给调用方: ICS/CSV 文本自身已含 CRLF, 默认翻译会变 \r\r\n
+            with os.fdopen(fd, "w", encoding=encoding, newline=newline) as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+        try:
+            os.chmod(
+                tmp,
+                p.stat().st_mode & 0o7777
+                if p.exists()
+                else 0o666 & ~current_umask(),
+            )
+        except OSError:
+            pass
+        os.replace(tmp, p)
+        if fsync_dir:
+            try:
+                dfd = os.open(str(p.parent), getattr(os, "O_DIRECTORY", os.O_RDONLY))
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _strip_tz(value):

@@ -5,13 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 import sys
 from pathlib import Path
 
 from .. import __version__ as VERSION  # noqa: F401  (单一版本来源, 经 cli 再导出)
 from ..symbols import canonical, parse
-from ..util import current_umask as _current_umask
+from ..util import atomic_write_bytes
 from ..util import records as _util_records
 
 
@@ -102,39 +101,11 @@ def _finish_with_error(msg: str, code: int = 2) -> None:
 def atomic_write_text(path: str | Path, text: str) -> None:
     """原子写文本文件 (tmp + os.replace), 目录不存在则创建.
 
-    与 storage._write_json 同一策略: 写入中途中断不会留下半截文件,
-    目标目录不存在时自动建目录 (否则直接抛 FileNotFoundError traceback)。
-    权限按普通 open() 语义 (mkstemp 是 0600, 直接 replace 会让 export/report
-    产出的文件其它用户/容器内其它 UID 读不到)。
+    与 storage._write_json 共用 util.atomic_write_bytes: 写入中途中断不会留下
+    半截文件, 权限按普通 open() 语义恢复。newline="" 保持原样写入 ——
+    ICS/CSV 文本自身已含 CRLF, 交给 Windows 的换行翻译会变成 \\r\\r\\n。
     """
-    import tempfile
-
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
-    try:
-        # newline="": ICS/CSV 文本自身已含 CRLF, 交给 Windows 的换行翻译
-        # 会变成 \r\r\n; 其它文本保持原样写入, 由调用方决定换行。
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.chmod(
-                tmp,
-                p.stat().st_mode & 0o7777
-                if p.exists()
-                else 0o666 & ~_current_umask(),
-            )
-        except OSError:
-            pass
-        os.replace(tmp, p)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    atomic_write_bytes(path, text, newline="")
 
 
 def _is_na(v) -> bool:

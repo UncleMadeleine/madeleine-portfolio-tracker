@@ -192,6 +192,45 @@ def _run_single_source(
     return out, errs
 
 
+def _run_optional_batch(
+    source_id: str,
+    plist: list[ParsedSymbol],
+    *,
+    settle,
+    quote_count,
+    notes: list[str],
+    note_suffix: str,
+) -> None:
+    """执行 IBKR/长桥批量行情 (可选增强).
+
+    两个源的调用契约完全一致 (返回 ``(batch, reason)``), 统一处理健康埋点、
+    「无行情」标记与失败提示; 具体源仅按 source_id 惰性导入。
+    """
+    if source_id == "ibkr":
+        from .. import ibkr as mod
+
+        label, gap, fetch = "IBKR", " ", mod.get_quotes_ibkr
+    else:
+        from .. import longport as mod
+
+        label, gap, fetch = "长桥", "", mod.get_quotes_longport
+
+    before = quote_count()
+    try:
+        with health.span("quote", source_id) as sp:
+            batch, reason = fetch(plist)
+            settle(batch)
+            if reason:
+                sp.ok = False
+                sp.error = reason
+                notes.append(f"{label}{gap}不可用: {reason} ({note_suffix})")
+            elif quote_count() == before:
+                sp.ok = False
+                sp.error = "无行情"
+    except Exception as e:  # noqa: BLE001 - 可选增强
+        notes.append(f"{label}{gap}接入异常: {e}")
+
+
 def _fetch_ordered_quotes(
     domain: str,
     plist: list[ParsedSymbol],
@@ -246,43 +285,25 @@ def _fetch_ordered_quotes(
         if source_id == "ibkr":
             if domain != "global" or not use_ibkr:
                 continue
-            before = len(quotes)
-            try:
-                from .. import ibkr as ibkr_mod
-
-                with health.span("quote", "ibkr") as sp:
-                    batch, reason = ibkr_mod.get_quotes_ibkr(pending)
-                    _settle(batch)
-                    if reason:
-                        sp.ok = False
-                        sp.error = reason
-                    elif len(quotes) == before:
-                        sp.ok = False
-                        sp.error = "无行情"
-                    if reason:
-                        notes.append(f"IBKR 不可用: {reason} (已按顺序尝试下一源)")
-            except Exception as e:  # noqa: BLE001 - 可选增强
-                notes.append(f"IBKR 接入异常: {e}")
+            _run_optional_batch(
+                "ibkr",
+                pending,
+                settle=_settle,
+                quote_count=lambda: len(quotes),
+                notes=notes,
+                note_suffix="已按顺序尝试下一源",
+            )
         elif source_id == "longport":
             if not use_longport:
                 continue
-            before = len(quotes)
-            try:
-                from .. import longport as lp_mod
-
-                with health.span("quote", "longport") as sp:
-                    batch, reason = lp_mod.get_quotes_longport(pending)
-                    _settle(batch)
-                    if reason:
-                        sp.ok = False
-                        sp.error = reason
-                    elif len(quotes) == before:
-                        sp.ok = False
-                        sp.error = "无行情"
-                    if reason:
-                        notes.append(f"长桥不可用: {reason} (已按顺序尝试下一源)")
-            except Exception as e:  # noqa: BLE001 - 可选增强
-                notes.append(f"长桥接入异常: {e}")
+            _run_optional_batch(
+                "longport",
+                pending,
+                settle=_settle,
+                quote_count=lambda: len(quotes),
+                notes=notes,
+                note_suffix="已按顺序尝试下一源",
+            )
         elif source_id == "eodhd":
             cfg = eodhd_mod.load_config()
             if not eodhd_mod.available(cfg) or cfg["quotes"] == "off":
@@ -322,9 +343,10 @@ def _fetch_ordered_quotes(
                     if errs and len(out) < len(pending):
                         sp.ok = False
                         sp.error = next(iter(errs.values()))
-        elif source_id == "akshare_em":
-            # 东财 push2 连续不可达时直接跳过, 走下一源 (akshare_sina)
-            if not akshare_quote_available():
+        elif source_id in ("akshare_em", "akshare_sina"):
+            # 东财 push2 连续不可达时直接跳过, 走下一源 (akshare_sina);
+            # 新浪只覆盖沪深/港股, 美股等代码自然被 targets 过滤掉。
+            if source_id == "akshare_em" and not akshare_quote_available():
                 continue
             targets = (
                 pending
@@ -333,24 +355,9 @@ def _fetch_ordered_quotes(
             )
             if not targets:
                 continue
-            with health.span("quote", "akshare_em") as sp:
-                out, errs = _run_single_source(targets, _akshare_quote)
-                last_err.update(errs)
-                _settle(out)
-                if errs and len(out) < len(targets):
-                    sp.ok = False
-                    sp.error = next(iter(errs.values()))
-        elif source_id == "akshare_sina":
-            # 新浪只覆盖沪深/港股; 美股等代码跳过
-            targets = (
-                pending
-                if domain == "cn"
-                else [p for p in pending if p.market is Market.HK]
-            )
-            if not targets:
-                continue
-            with health.span("quote", "akshare_sina") as sp:
-                out, errs = _run_single_source(targets, _sina_quote)
+            fetch = _akshare_quote if source_id == "akshare_em" else _sina_quote
+            with health.span("quote", source_id) as sp:
+                out, errs = _run_single_source(targets, fetch)
                 last_err.update(errs)
                 _settle(out)
                 if errs and len(out) < len(targets):
@@ -589,25 +596,23 @@ def get_quotes(
         and not (p.type == "global" and global_order is not None)
         and not (p.type == "cn" and cn_order is not None)
     ]
+
+    def _settle_prefetch(batch) -> None:
+        if not batch:
+            return
+        quotes.update(batch)
+        settled.update(batch)
+
     if use_longport and legacy_prefetch:
         _emit("长桥批量行情")
-        try:
-            from .. import longport as lp_mod
-
-            with health.span("quote", "longport") as sp:
-                lp_quotes, reason = lp_mod.get_quotes_longport(legacy_prefetch)
-                quotes.update(lp_quotes)
-                settled.update(lp_quotes)
-                if reason:
-                    sp.ok = False
-                    sp.error = reason
-                elif not lp_quotes:
-                    sp.ok = False
-                    sp.error = "无行情"
-                if reason:
-                    notes.append(f"长桥不可用: {reason} (已回退默认数据源)")
-        except Exception as e:  # noqa: BLE001 - 长桥属可选增强
-            notes.append(f"长桥接入异常: {e}")
+        _run_optional_batch(
+            "longport",
+            legacy_prefetch,
+            settle=_settle_prefetch,
+            quote_count=lambda: len(quotes),
+            notes=notes,
+            note_suffix="已回退默认数据源",
+        )
         _emit("长桥批量行情")
     if use_ibkr and global_order is None:
         # 与长桥预取一致: 新鲜缓存命中的代码不再打 IBKR 配额; 原先未过滤,
@@ -617,23 +622,14 @@ def get_quotes(
         ]
         if ib_plist:
             _emit("IBKR 批量行情")
-            try:
-                from .. import ibkr as ibkr_mod
-
-                with health.span("quote", "ibkr") as sp:
-                    ib_quotes, reason = ibkr_mod.get_quotes_ibkr(ib_plist)
-                    quotes.update(ib_quotes)
-                    settled.update(ib_quotes)
-                    if reason:
-                        sp.ok = False
-                        sp.error = reason
-                    elif not ib_quotes:
-                        sp.ok = False
-                        sp.error = "无行情"
-                    if reason:
-                        notes.append(f"IBKR 不可用: {reason} (已回退默认数据源)")
-            except Exception as e:  # noqa: BLE001 - IBKR 属可选增强
-                notes.append(f"IBKR 接入异常: {e}")
+            _run_optional_batch(
+                "ibkr",
+                ib_plist,
+                settle=_settle_prefetch,
+                quote_count=lambda: len(quotes),
+                notes=notes,
+                note_suffix="已回退默认数据源",
+            )
             _emit("IBKR 批量行情")
     groups: dict[str, list[ParsedSymbol]] = {}
     for p in by_yahoo.values():

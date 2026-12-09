@@ -719,6 +719,190 @@ _CN_CALENDAR_RETENTION_DAYS = 90
 _LP_CALENDAR_RETENTION_DAYS = 90
 
 
+def _bad_num(value) -> bool:
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return True
+    return not math.isfinite(f)
+
+
+def _json_rows(payload, required: tuple[str, ...]):
+    try:
+        rows = json.loads(payload)
+    except Exception:
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    if not isinstance(rows[0], dict) or not set(required) <= set(rows[0]):
+        return None
+    return rows
+
+
+def _scan_quotes(con, now: float) -> list[str]:
+    return [
+        r[0]
+        for r in con.execute(
+            "SELECT symbol, price, currency, fetched_at FROM quotes"
+        ).fetchall()
+        if _bad_num(r[1])
+        or float(r[1]) <= 0
+        or not r[2]
+        or now - float(r[3]) > _INVALID_QUOTE_AGE
+    ]
+
+
+def _scan_fundamentals(con, now: float) -> list[str]:
+    bad: list[str] = []
+    for sym, bv, mcap, fetched_at in con.execute(
+        "SELECT symbol, book_value, market_cap, fetched_at FROM fundamentals"
+    ).fetchall():
+        invalid = (bv is not None and (_bad_num(bv) or float(bv) <= 0)) or (
+            mcap is not None and (_bad_num(mcap) or float(mcap) <= 0)
+        )
+        if invalid or now - float(fetched_at) > _INVALID_FUNDAMENTALS_AGE:
+            bad.append(sym)
+    return bad
+
+
+def _scan_fx(con, now: float) -> list[tuple[str, str]]:
+    return [
+        (r[0], r[1])
+        for r in con.execute(
+            "SELECT base, currency, rate, fetched_at FROM fx_rates"
+        ).fetchall()
+        if _bad_num(r[2])
+        or float(r[2]) <= 0
+        or now - float(r[3]) > _INVALID_FX_AGE
+    ]
+
+
+def _scan_ohlc(
+    con,
+    now: float,
+    *,
+    order_sig: str,
+    key_flags: dict,
+) -> tuple[list[tuple[str, int]], list[str]]:
+    from . import prices as prices_mod
+
+    bad_rows: list[tuple[str, int]] = []
+    samples: list[str] = []
+    for sym, months, payload, fetched_at in con.execute(
+        "SELECT symbol, months, payload, fetched_at FROM ohlc_cache"
+    ).fetchall():
+        bad = _json_rows(payload, ("date", "open", "high", "low", "close")) is None
+        if not bad and now - float(fetched_at) > _INVALID_QUOTE_AGE:
+            bad = True
+        if not bad:
+            base = str(sym).split("|", 1)[0]
+            if base.startswith("index:"):
+                expected = base + (f"|o{order_sig}" if order_sig else "")
+            else:
+                try:
+                    expected = prices_mod.ohlc_cache_key(base, **key_flags)
+                except (TypeError, ValueError):
+                    expected = str(sym)  # 解析失败保守保留
+            if expected != sym and now - float(fetched_at) > _INVALID_OHLC_SIG_AGE:
+                bad = True
+        if bad:
+            bad_rows.append((str(sym), int(months)))
+            samples.append(f"{sym} ({months}m)")
+    return bad_rows, samples
+
+
+def _scan_series(con, now: float, scope: set[str]) -> list[str]:
+    scope_bare = {b for s in scope if (b := _cn_bare(s)) is not None}
+    bad: list[str] = []
+    for key, payload, fetched_at in con.execute(
+        "SELECT key, payload, fetched_at FROM series_cache"
+    ).fetchall():
+        key = str(key)
+        invalid = _json_rows(payload, ("date", "close")) is None
+        if not invalid:
+            prefix, sep, rest = key.partition(":")
+            age = now - float(fetched_at)
+            if prefix.startswith(SHARES_FULL_PREFIX) and sep:
+                invalid = rest not in scope or age > _INVALID_SHARES_AGE
+            elif prefix == EM_VALUE_PREFIX and sep:
+                invalid = rest not in scope_bare or age > _INVALID_QUOTE_AGE
+            elif prefix == "valuation" and sep:
+                sym = rest.split(":", 1)[0]
+                invalid = sym not in scope or age > _INVALID_VALUATION_SERIES_AGE
+        if invalid:
+            bad.append(key)
+    return bad
+
+
+def _scan_json(con, now: float, scope: set[str]) -> list[str]:
+    bad: list[str] = []
+    for key, payload, fetched_at in con.execute(
+        "SELECT key, payload, fetched_at FROM json_cache"
+    ).fetchall():
+        key = str(key)
+        try:
+            json.loads(payload)
+            invalid = False
+        except Exception:
+            invalid = True
+        if not invalid and now - float(fetched_at) > _INVALID_JSON_AGE:
+            invalid = True
+        if not invalid:
+            prefix, sep, sym = key.partition(":")
+            if (
+                prefix in ("valuation_snapshot", "filings", "ttm_yield_fallback")
+                and sep
+            ):
+                invalid = sym not in scope
+        if invalid:
+            bad.append(key)
+    return bad
+
+
+def _scan_calendar(con, now: float, today: date) -> list[str]:
+    bad: list[str] = []
+    for key, payload, fetched_at in con.execute(
+        "SELECT key, payload, fetched_at FROM calendar_cache"
+    ).fetchall():
+        key = str(key)
+        try:
+            data = json.loads(payload)
+            invalid = not isinstance(data, dict) or not isinstance(
+                data.get("events"), list
+            )
+        except Exception:
+            invalid = True
+        if not invalid and key.startswith("g:"):
+            invalid = now - float(fetched_at) > _INVALID_CALENDAR_AGE
+        if not invalid and key.startswith("cn:"):
+            parts = key.split(":")
+            raw = parts[2] if len(parts) >= 3 else ""
+            if len(raw) == 8 and raw.isdigit():
+                try:
+                    period = datetime.strptime(raw, "%Y%m%d").date()
+                except ValueError:
+                    period = None
+                if period is not None and (
+                    today - period
+                ).days > _CN_CALENDAR_RETENTION_DAYS:
+                    invalid = True
+        if not invalid and key.startswith("lp:"):
+            # lp:<market>:<category>:YYYY-MM; 旧月份整月缓存不再命中。
+            parts = key.split(":")
+            raw = parts[3] if len(parts) >= 4 else ""
+            try:
+                month = datetime.strptime(raw, "%Y-%m").date()
+            except ValueError:
+                month = None
+            if month is not None and (
+                today - month
+            ).days > _LP_CALENDAR_RETENTION_DAYS:
+                invalid = True
+        if invalid:
+            bad.append(key)
+    return bad
+
+
 def gc_invalid(*, dry_run: bool = False) -> dict:
     """清理损坏、过期、旧源签名等不再可能命中的缓存 (可再生数据).
 
@@ -737,7 +921,6 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
             "tables": {},
         }
 
-    from . import prices as prices_mod
     from . import source_order as source_order_mod
     from . import storage
 
@@ -754,182 +937,41 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
     order_sig = source_order_mod.signature()
     today = date.today()
 
-    def _bad_num(value) -> bool:
-        try:
-            f = float(value)
-        except (TypeError, ValueError):
-            return True
-        return not math.isfinite(f)
-
-    def _json_rows(payload, required: tuple[str, ...]):
-        try:
-            rows = json.loads(payload)
-        except Exception:
-            return None
-        if not isinstance(rows, list) or not rows:
-            return None
-        if not isinstance(rows[0], dict) or not set(required) <= set(rows[0]):
-            return None
-        return rows
-
     def _run():
         with _cache._lock, _cache._connection() as con:
             now = time.time()
             tables: dict[str, dict] = {}
 
-            def _collect(sql: str):
-                return con.execute(sql).fetchall()
-
             # 行情/基本面/汇率: 非法数值或长期未用
-            q_bad = [
-                r[0]
-                for r in _collect("SELECT symbol, price, currency, fetched_at FROM quotes")
-                if _bad_num(r[1]) or float(r[1]) <= 0 or not r[2]
-                or now - float(r[3]) > _INVALID_QUOTE_AGE
-            ]
+            q_bad = _scan_quotes(con, now)
             tables["quotes"] = _gc_entry(q_bad, dry_run=dry_run)
 
-            f_bad = []
-            for sym, bv, mcap, fetched_at in _collect(
-                "SELECT symbol, book_value, market_cap, fetched_at FROM fundamentals"
-            ):
-                invalid = (bv is not None and (_bad_num(bv) or float(bv) <= 0)) or (
-                    mcap is not None and (_bad_num(mcap) or float(mcap) <= 0)
-                )
-                if invalid or now - float(fetched_at) > _INVALID_FUNDAMENTALS_AGE:
-                    f_bad.append(sym)
+            f_bad = _scan_fundamentals(con, now)
             tables["fundamentals"] = _gc_entry(f_bad, dry_run=dry_run)
 
             # fx 删除条件需要 base+currency; 展示名由同一行派生, 避免重复查询
-            fx_rows = [
-                (r[0], r[1])
-                for r in _collect(
-                    "SELECT base, currency, rate, fetched_at FROM fx_rates"
-                )
-                if _bad_num(r[2])
-                or float(r[2]) <= 0
-                or now - float(r[3]) > _INVALID_FX_AGE
-            ]
+            fx_rows = _scan_fx(con, now)
             tables["fx_rates"] = _gc_entry(
                 [f"{base}/{currency}" for base, currency in fx_rows],
                 dry_run=dry_run,
             )
 
             # K线: 损坏/过期/旧 source 签名
-            ohlc_bad: list[tuple[str, int]] = []
-            ohlc_samples: list[str] = []
-            for sym, months, payload, fetched_at in _collect(
-                "SELECT symbol, months, payload, fetched_at FROM ohlc_cache"
-            ):
-                bad = _json_rows(payload, ("date", "open", "high", "low", "close")) is None
-                if not bad and now - float(fetched_at) > _INVALID_QUOTE_AGE:
-                    bad = True
-                if not bad:
-                    base = str(sym).split("|", 1)[0]
-                    if base.startswith("index:"):
-                        expected = base + (f"|o{order_sig}" if order_sig else "")
-                    else:
-                        try:
-                            expected = prices_mod.ohlc_cache_key(
-                                base, **key_flags
-                            )
-                        except (TypeError, ValueError):
-                            expected = str(sym)  # 解析失败保守保留
-                    if expected != sym and now - float(fetched_at) > _INVALID_OHLC_SIG_AGE:
-                        bad = True
-                if bad:
-                    ohlc_bad.append((str(sym), int(months)))
-                    ohlc_samples.append(f"{sym} ({months}m)")
+            ohlc_bad, ohlc_samples = _scan_ohlc(
+                con, now, order_sig=order_sig, key_flags=key_flags
+            )
             tables["ohlc_cache"] = _gc_entry(ohlc_samples, dry_run=dry_run)
 
             # 序列缓存: 损坏 / 估值历史过期 / 已移出范围
-            series_bad: list[str] = []
-            scope_bare = {b for s in scope if (b := _cn_bare(s)) is not None}
-            for key, payload, fetched_at in _collect(
-                "SELECT key, payload, fetched_at FROM series_cache"
-            ):
-                key = str(key)
-                bad = _json_rows(payload, ("date", "close")) is None
-                if not bad:
-                    prefix, sep, rest = key.partition(":")
-                    age = now - float(fetched_at)
-                    if prefix.startswith(SHARES_FULL_PREFIX) and sep:
-                        bad = rest not in scope or age > _INVALID_SHARES_AGE
-                    elif prefix == EM_VALUE_PREFIX and sep:
-                        bad = rest not in scope_bare or age > _INVALID_QUOTE_AGE
-                    elif prefix == "valuation" and sep:
-                        sym = rest.split(":", 1)[0]
-                        bad = sym not in scope or age > _INVALID_VALUATION_SERIES_AGE
-                if bad:
-                    series_bad.append(key)
+            series_bad = _scan_series(con, now, scope)
             tables["series_cache"] = _gc_entry(series_bad, dry_run=dry_run)
 
             # JSON 快照: 损坏 / 长期未用 / 已移出范围
-            json_bad: list[str] = []
-            for key, payload, fetched_at in _collect(
-                "SELECT key, payload, fetched_at FROM json_cache"
-            ):
-                key = str(key)
-                try:
-                    json.loads(payload)
-                    bad = False
-                except Exception:
-                    bad = True
-                if not bad and now - float(fetched_at) > _INVALID_JSON_AGE:
-                    bad = True
-                if not bad:
-                    prefix, sep, sym = key.partition(":")
-                    if (
-                        prefix
-                        in ("valuation_snapshot", "filings", "ttm_yield_fallback")
-                        and sep
-                    ):
-                        bad = sym not in scope
-                if bad:
-                    json_bad.append(key)
+            json_bad = _scan_json(con, now, scope)
             tables["json_cache"] = _gc_entry(json_bad, dry_run=dry_run)
 
             # 日历: 损坏 / 单票长期未用 / cn: 旧报表期
-            cal_bad: list[str] = []
-            for key, payload, fetched_at in _collect(
-                "SELECT key, payload, fetched_at FROM calendar_cache"
-            ):
-                key = str(key)
-                try:
-                    data = json.loads(payload)
-                    bad = not isinstance(data, dict) or not isinstance(
-                        data.get("events"), list
-                    )
-                except Exception:
-                    bad = True
-                if not bad and key.startswith("g:"):
-                    bad = now - float(fetched_at) > _INVALID_CALENDAR_AGE
-                if not bad and key.startswith("cn:"):
-                    parts = key.split(":")
-                    raw = parts[2] if len(parts) >= 3 else ""
-                    if len(raw) == 8 and raw.isdigit():
-                        try:
-                            period = datetime.strptime(raw, "%Y%m%d").date()
-                        except ValueError:
-                            period = None
-                        if period is not None and (
-                            today - period
-                        ).days > _CN_CALENDAR_RETENTION_DAYS:
-                            bad = True
-                if not bad and key.startswith("lp:"):
-                    # lp:<market>:<category>:YYYY-MM; 旧月份整月缓存不再命中。
-                    parts = key.split(":")
-                    raw = parts[3] if len(parts) >= 4 else ""
-                    try:
-                        month = datetime.strptime(raw, "%Y-%m").date()
-                    except ValueError:
-                        month = None
-                    if month is not None and (
-                        today - month
-                    ).days > _LP_CALENDAR_RETENTION_DAYS:
-                        bad = True
-                if bad:
-                    cal_bad.append(key)
+            cal_bad = _scan_calendar(con, now, today)
             tables["calendar_cache"] = _gc_entry(cal_bad, dry_run=dry_run)
 
             if not dry_run:

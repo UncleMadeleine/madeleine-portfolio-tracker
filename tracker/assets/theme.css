@@ -859,6 +859,17 @@ h1, h2, h3, h4 {
     flex: 1 1 calc(33.333% - 0.35rem);
     justify-content: center;
   }
+  /* Glide 表头是独立 canvas; Android Chromium 在合成滚动时会把未提升的
+     canvas 当作可丢弃层, 拖动时表头会闪一下。给表头 canvas 单独提升合成
+     层, 滚动期间保持稳定 (只动表头, 不影响表格内部的纵向滚动)。 */
+  [data-testid="stDataFrame"] canvas:not([data-testid="data-grid-canvas"]),
+  [data-testid="stDataEditor"] canvas:not([data-testid="data-grid-canvas"]) {
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    will-change: transform;
+  }
   /* 日历: 7 列固定, 窄屏只留类型色点 (完整信息见下方日程/表格) */
   .fp-cal-overview { gap: 0.4rem; margin: 0.45rem 0 0.8rem; }
   .fp-cal-stat { min-width: 86px; padding: 0.42rem 0.65rem; }

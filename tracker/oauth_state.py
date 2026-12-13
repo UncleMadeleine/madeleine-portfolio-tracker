@@ -33,7 +33,7 @@ def read_state(path: str | Path, max_age: float | None = None) -> dict | None:
     """读取状态; 文件缺失/损坏/非对象/超过 max_age 返回 None."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
         return None

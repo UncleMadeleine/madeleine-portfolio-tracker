@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import ssl
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -66,12 +65,6 @@ class WebDAVUnavailable(WebDAVError):
 
 class WebDAVConflict(WebDAVError):
     """本地与远端都修改过, 且当前策略要求人工处理."""
-
-
-# 进程内自动拉取节流: (url, name, local_path) -> monotonic 时间
-_last_pull: dict[tuple[str, str, str], float] = {}
-_sync_lock = threading.RLock()
-
 
 
 # ---------------------------------------------------------------------------
@@ -167,9 +160,11 @@ def managed_files(cfg: dict | None = None) -> list[str]:
 
 
 def reset_cache() -> None:
-    """清空进程内缓存 (测试 / 手改配置后需要立即生效时调用)."""
-    with _sync_lock:
-        _last_pull.clear()
+    """清空配置缓存.
+
+    自动拉取的进程内节流状态在 ``tracker.webdav._last_pull``; 上层的
+    ``webdav.reset_cache`` 会同时清掉它。本函数只负责配置解析缓存。
+    """
     config.clear_cache()
 
 

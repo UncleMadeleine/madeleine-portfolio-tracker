@@ -206,17 +206,20 @@ def _run_optional_batch(
     两个源的调用契约完全一致 (返回 ``(batch, reason)``), 统一处理健康埋点、
     「无行情」标记与失败提示; 具体源仅按 source_id 惰性导入。
     """
-    if source_id == "ibkr":
-        from .. import ibkr as mod
-
-        label, gap, fetch = "IBKR", " ", mod.get_quotes_ibkr
-    else:
-        from .. import longport as mod
-
-        label, gap, fetch = "长桥", "", mod.get_quotes_longport
-
+    label = "IBKR" if source_id == "ibkr" else "长桥"
+    gap = " " if source_id == "ibkr" else ""
     before = quote_count()
     try:
+        # 惰性导入放在 try 内: 可选依赖/循环导入失败只能降级为提示,
+        # 不能把整轮行情取数一起打断 (IBKR/长桥都是可选增强)。
+        if source_id == "ibkr":
+            from .. import ibkr as mod
+
+            fetch = mod.get_quotes_ibkr
+        else:
+            from .. import longport as mod
+
+            fetch = mod.get_quotes_longport
         with health.span("quote", source_id) as sp:
             batch, reason = fetch(plist)
             settle(batch)
@@ -337,10 +340,14 @@ def _fetch_ordered_quotes(
                     notes.append(f"yfinance 批量行情异常: {e} (已按顺序尝试下一源)")
             else:
                 with health.span("quote", "yfinance") as sp:
-                    out, errs = _run_single_source(pending, _yahoo_quote)
+                    targets = list(pending)
+                    out, errs = _run_single_source(targets, _yahoo_quote)
                     last_err.update(errs)
                     _settle(out)
-                    if errs and len(out) < len(pending):
+                    # 必须在 _settle 前保存目标数: _settle 会把成功的代码从
+                    # pending 移除, 之后 len(pending) 只剩失败数, 与 len(out)
+                    # 比较会把「部分失败」误判成成功。
+                    if errs and len(out) < len(targets):
                         sp.ok = False
                         sp.error = next(iter(errs.values()))
         elif source_id in ("akshare_em", "akshare_sina"):
@@ -544,7 +551,10 @@ def get_quotes(
 
     def _emit(label: str | None = None) -> None:
         if progress is not None:
-            progress(min(len(settled), total), total, label)
+            # label=None 表示收尾/全部命中: 已结算数可能因负缓存/指数域
+            # 错误略小于 total, 但处理已经结束, 进度应到 100%。
+            done = total if label is None else min(len(settled), total)
+            progress(done, total, label)
 
     if refresh or source_strict:
         # 强制刷新/命令行显式指定数据源: 负缓存只按代码记, 不清会让「上次

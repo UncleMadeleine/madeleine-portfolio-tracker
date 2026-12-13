@@ -26,11 +26,15 @@ _cache_lock = threading.Lock()
 #: 每 5 分钟一轮, 命中进程缓存时只刷新磁盘时间戳, 不再每轮打一次 ~6s 的
 #: CFETS 请求 (实际回源约 15 分钟一次)。
 _CFETS_TTL = 900
+_CFETS_FAIL_TTL = 60.0
 _CFETS_TIMEOUT = 8.0
 # Yahoo 货币对硬超时: yfinance 偶发内部重试, TCP 半开时可挂到分钟级。
 # 汇率在首屏/对比折算的关键路径上, 不能无限等一个可降级的源。
 _YAHOO_FX_TIMEOUT = 8.0
 _cfets_cache: tuple[float, dict[str, float]] = (0.0, {})
+#: CFETS 请求失败后的短暂冷却: 否则一次断网会让 get_fx_rates 对每个币种
+#: 各等 8s 超时 (且每次 rerun 重复), 而实际早已降级到 Yahoo。
+_cfets_fail_until = 0.0
 
 # 历史汇率 (比例线汇率调整用): 6 小时进程内缓存, 键含起止日期
 _FX_HIST_TTL = 6 * 3600
@@ -84,17 +88,23 @@ def _pair_rate(a: str, b: str) -> float | None:
 
 
 def _cfets_table() -> dict[str, float]:
-    global _cfets_cache
+    global _cfets_cache, _cfets_fail_until
     now = time.time()
+    if now < _cfets_fail_until:
+        # 刚失败过: 不重复等 8s 超时, 直接让调用方降级到 Yahoo。
+        return {"CNY": 1.0}
     if _cfets_cache[1] and now - _cfets_cache[0] < _CFETS_TTL:
         return _cfets_cache[1]
-    ak = _ak()
-
-    with health.span("fx", "cfets", "CNY") as sp:
-        df = with_timeout(ak.fx_spot_quote, _CFETS_TIMEOUT)
-        if df is None or df.empty:
-            sp.ok = False
-            sp.error = "无汇率表"
+    try:
+        ak = _ak()
+        with health.span("fx", "cfets", "CNY") as sp:
+            df = with_timeout(ak.fx_spot_quote, _CFETS_TIMEOUT)
+            if df is None or df.empty:
+                sp.ok = False
+                sp.error = "无汇率表"
+    except Exception:  # noqa: BLE001 - 网络/依赖失败: 短暂冷却后降级 Yahoo
+        _cfets_fail_until = now + _CFETS_FAIL_TTL
+        return {"CNY": 1.0}
     out: dict[str, float] = {"CNY": 1.0}
     if df is None or df.empty:
         _cfets_cache = (now, out)

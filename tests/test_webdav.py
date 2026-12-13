@@ -179,6 +179,53 @@ def test_pull_then_etag_304(monkeypatch, tmp_path, dav_server):
     assert dav_server.requests[0][2]["If-None-Match"] == _etag(remote)
 
 
+def test_reset_cache_clears_pull_throttle(monkeypatch, tmp_path, dav_server):
+    """reset_cache 必须清掉真正的自动拉取节流 (手改配置后立即生效)."""
+    _configure(monkeypatch, tmp_path, dav_server.url, poll_interval=3600)
+    dav_server.files["portfolio.json"] = b'{"v": 1}'
+    local = tmp_path / "portfolio.json"
+
+    assert dav.pull_if_enabled("portfolio.json", local)["action"] == "pulled"
+    assert dav.pull_if_enabled("portfolio.json", local) is None  # 节流命中
+
+    dav.reset_cache()
+    assert dav.pull_if_enabled("portfolio.json", local)["action"] == "unchanged"
+
+
+def test_pull_if_enabled_bypasses_throttle_when_local_missing(
+    monkeypatch, tmp_path, dav_server
+):
+    """节流期内本地文件被删也要立即重拉, 不能返回 None 让上层读成空数据."""
+    _configure(monkeypatch, tmp_path, dav_server.url, poll_interval=3600)
+    remote = b'{"v": 1}'
+    dav_server.files["portfolio.json"] = remote
+    local = tmp_path / "portfolio.json"
+
+    assert dav.pull_if_enabled("portfolio.json", local)["action"] == "pulled"
+    local.unlink()
+    assert dav.pull_if_enabled("portfolio.json", local)["action"] == "pulled"
+    assert local.read_bytes() == remote
+
+
+def test_missing_local_file_is_refetched_even_with_valid_etag(
+    monkeypatch, tmp_path, dav_server
+):
+    """本地缓存被删后不能因 304 继续缺失: 否则空组合会覆盖远端 (数据丢失)."""
+    _configure(monkeypatch, tmp_path, dav_server.url)
+    remote = b'{"base_currency": "CNY", "holdings": [{"symbol": "AAPL"}]}'
+    dav_server.files["portfolio.json"] = remote
+    local = tmp_path / "portfolio.json"
+    assert dav.pull("portfolio.json", local, raise_errors=True)["action"] == "pulled"
+
+    local.unlink()
+    dav_server.requests.clear()
+    result = dav.pull("portfolio.json", local, raise_errors=True)
+
+    assert result["action"] == "pulled"
+    assert local.read_bytes() == remote
+    assert "If-None-Match" not in dav_server.requests[0][2]
+
+
 def test_remote_change_pulls_when_local_clean(monkeypatch, tmp_path, dav_server):
     _configure(monkeypatch, tmp_path, dav_server.url)
     local = tmp_path / "portfolio.json"

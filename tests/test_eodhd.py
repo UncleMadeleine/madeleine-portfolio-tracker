@@ -849,3 +849,23 @@ def test_probe_unavailable_does_not_network(tmp_path):
     result = eodhd.probe("AAPL", p)
     assert result["available"] is False
     assert result["errors"]
+
+
+def test_settings_effective_chain_hides_eodhd_quotes_when_off():
+    """quotes=off 时设置页「生效链路」不能把 EODHD 显示成会执行 (回归)."""
+    from tracker.ui import settings_page
+
+    settings = {
+        "prefer_akshare": False,
+        "use_ibkr": False,
+        "use_longport": False,
+        "crypto_source": "auto",
+    }
+    cfg = {"enabled": True, "quotes": "off", "priority": "primary"}
+    lines = settings_page._effective_chain_lines(settings, cfg, eodhd_ok=True)
+
+    quote_line = next(x for x in lines if "全球股票 · 实时行情" in x)
+    history_line = next(x for x in lines if "全球股票 · 历史K线" in x)
+    assert "EODHD" not in quote_line
+    # quotes=off 只禁用实时行情, 历史 K线角色仍可参与 (priority=primary)
+    assert "EODHD" in history_line

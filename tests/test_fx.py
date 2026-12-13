@@ -62,6 +62,7 @@ def test_cfets_nan_rejected(monkeypatch):
 
 def test_cfets_table_skips_nan(monkeypatch):
     monkeypatch.setattr(fx, "_cfets_cache", (0.0, {}))
+    monkeypatch.setattr(fx, "_cfets_fail_until", 0.0)
     df = pd.DataFrame(
         {
             "货币对": ["USD/CNY", "EUR/CNY", "HKD/CNY"],
@@ -113,6 +114,25 @@ def test_cfets_zero_rate_degrades_to_yahoo(monkeypatch):
     )
     monkeypatch.setattr(fx, "_pair_rate", lambda a, b: 7.5)
     assert fx.get_rate("USD", "EUR") == 7.5
+
+
+def test_cfets_failure_is_short_cached(monkeypatch):
+    """CFETS 失败后短暂冷却: 同一轮多币种/多次 rerun 不能反复等 8s 超时."""
+    import sys
+
+    monkeypatch.setattr(fx, "_cfets_cache", (0.0, {}))
+    monkeypatch.setattr(fx, "_cfets_fail_until", 0.0)
+    calls = {"n": 0}
+
+    class FakeAk:
+        def fx_spot_quote(self, **kw):
+            calls["n"] += 1
+            raise RuntimeError("cfets down")
+
+    monkeypatch.setitem(sys.modules, "akshare", FakeAk())
+    assert fx._cfets_table() == {"CNY": 1.0}
+    assert fx._cfets_table() == {"CNY": 1.0}
+    assert calls["n"] == 1
 
 
 def test_cfets_first(monkeypatch):

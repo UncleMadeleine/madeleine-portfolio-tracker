@@ -659,6 +659,9 @@ def load_watchlist(path: str | Path | None = None) -> dict:
     return _load_watchlist_file(p)
 
 
+_NO_BAD_ROW = object()
+
+
 def _watchlist_rows(data: dict) -> list:
     """校验 save_watchlist 的 watchlist 参数; 畸形结构抛可读错误而非静默清空."""
     rows = data.get("watchlist")
@@ -667,6 +670,16 @@ def _watchlist_rows(data: dict) -> list:
     if not isinstance(rows, list):
         raise CorruptDataError(
             f"watchlist 必须是对象数组 (实际类型: {type(rows).__name__})"
+        )
+    bad = next(
+        (r for r in rows if not isinstance(r, dict)),
+        _NO_BAD_ROW,
+    )
+    if bad is not _NO_BAD_ROW:
+        # 与读侧 _require_entry_list 同口径: 元素必须是对象。若静默跳过,
+        # 传错格式的调用方会得到空数组并把整份已有自选清空。
+        raise CorruptDataError(
+            f"watchlist 必须只包含对象 (发现 {type(bad).__name__}: {bad!r})"
         )
     return rows
 
@@ -705,7 +718,6 @@ def save_watchlist(data: dict, path: str | Path | None = None) -> None:
                     [
                         normalize_watch_entry(dict(raw))
                         for raw in _watchlist_rows(data)
-                        if isinstance(raw, dict)
                     ]
                 )
             )

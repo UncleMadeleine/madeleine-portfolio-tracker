@@ -18,6 +18,64 @@ from tracker.storage import CorruptDataError, DataFileLocked
 _COLOR_SAMPLE_PCT = "+2.35%"
 
 
+def _eodhd_quotes_mode(eodhd_cfg: dict) -> str:
+    """EODHD 实时行情角色 (off 必须保留, 不能当成 fallback).
+
+    下方「生效链路」用 off 判断 EODHD 是否真的会参与实时行情; eodhd.json
+    明确配置 quotes=off 时, 取数链会跳过 EODHD, 展示层也必须一致。
+    """
+    mode = str(eodhd_cfg.get("quotes") or "fallback").strip().lower()
+    return mode if mode in ("off", "fallback", "primary") else "fallback"
+
+
+def _effective_chain_lines(
+    settings: dict, eodhd_cfg: dict, eodhd_ok: bool
+) -> list[str]:
+    """「当前生效链路」展示行 (只列出本次真正会执行的源).
+
+    开关关闭的 IBKR/长桥跳过; EODHD 未配置 token 或 quotes=off 时实际取数
+    也会被跳过, 展示层必须一致 (否则用户会误以为切换没生效)。
+    """
+    quotes_mode = _eodhd_quotes_mode(eodhd_cfg)
+    history_mode = str(eodhd_cfg.get("priority") or "primary")
+    if history_mode not in ("primary", "fallback"):
+        history_mode = "primary"
+
+    def _order_for(domain: str, channel: str) -> list[str]:
+        return so.display_order(
+            domain,
+            channel,
+            prefer_akshare=bool(settings["prefer_akshare"]),
+            crypto_source=str(settings["crypto_source"]),
+            eodhd_quotes=quotes_mode,
+            eodhd_priority=history_mode,
+        )
+
+    eodhd_quote_ok = eodhd_ok and quotes_mode != "off"
+    lines: list[str] = []
+    for domain in so.DOMAIN_ORDER:
+        for channel in so.CHANNEL_ORDER:
+            if not so.CATALOG[domain].get(channel):
+                continue
+            ids = [
+                s
+                for s in _order_for(domain, channel)
+                if not (s == "ibkr" and not settings["use_ibkr"])
+                and not (s == "longport" and not settings["use_longport"])
+                and not (s == "eodhd" and not eodhd_ok)
+                and not (s == "eodhd" and channel == "quote" and not eodhd_quote_ok)
+            ]
+            lines.append(
+                f"**{so.DOMAIN_META[domain][0]} · {so.CHANNEL_LABELS[channel]}**: "
+                + so.chain_text(ids)
+            )
+    lines.append(
+        "**汇率**: "
+        + ("IBKR → CFETS → yfinance" if settings["use_ibkr"] else "CFETS → yfinance")
+    )
+    return lines
+
+
 def render_settings_page() -> None:
     """设置页: 即改即存 (on_change 回调落盘), 其余页面每次 rerun 读 settings.json."""
     settings = storage.load_settings(storage.SETTINGS_PATH)
@@ -74,52 +132,7 @@ def render_settings_page() -> None:
     # ---- 数据源 ----
     st.markdown("#### 数据源")
 
-    quotes_mode = str(eodhd_cfg.get("quotes") or "fallback")
-    if quotes_mode not in ("primary", "fallback"):
-        quotes_mode = "fallback"
-    history_mode = str(eodhd_cfg.get("priority") or "primary")
-    if history_mode not in ("primary", "fallback"):
-        history_mode = "primary"
-
-    def _order_for(domain: str, channel: str) -> list[str]:
-        return so.display_order(
-            domain,
-            channel,
-            prefer_akshare=bool(settings["prefer_akshare"]),
-            crypto_source=str(settings["crypto_source"]),
-            eodhd_quotes=quotes_mode,
-            eodhd_priority=history_mode,
-        )
-
-    chain_lines = []
-    for _domain in so.DOMAIN_ORDER:
-        for _channel in so.CHANNEL_ORDER:
-            if not so.CATALOG[_domain].get(_channel):
-                continue
-            ids = _order_for(_domain, _channel)
-            # 生效链路只展示本次真正会执行的源: 开关关闭的 IBKR/长桥跳过;
-            # EODHD 未配置 token / 行情 quotes=off 时实际也会被 continue,
-            # 不能显示成会执行的源 (否则用户会误以为切换没生效)。
-            eodhd_quote_ok = eodhd_ok and quotes_mode != "off"
-            ids = [
-                s
-                for s in ids
-                if not (s == "ibkr" and not settings["use_ibkr"])
-                and not (s == "longport" and not settings["use_longport"])
-                and not (s == "eodhd" and not eodhd_ok)
-                and not (
-                    s == "eodhd"
-                    and _channel == "quote"
-                    and not eodhd_quote_ok
-                )
-            ]
-            chain_lines.append(
-                f"**{so.DOMAIN_META[_domain][0]} · {so.CHANNEL_LABELS[_channel]}**: "
-                + so.chain_text(ids)
-            )
-    chain_lines.append(
-        "**汇率**: " + ("IBKR → CFETS → yfinance" if settings["use_ibkr"] else "CFETS → yfinance")
-    )
+    chain_lines = _effective_chain_lines(settings, eodhd_cfg, eodhd_ok)
     st.caption(
         "当前生效链路 (失败自动落到下一源):  \n" + "  \n".join(chain_lines)
     )

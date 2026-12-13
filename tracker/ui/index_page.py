@@ -245,3 +245,11 @@ def render_index_page() -> None:
                 "FRED ICE BofA OAS (单位百分点, 100bp = 1%), "
                 "作为 CDS 的免费代理, 约 3 年滚动窗口。"
             )
+        elif erp_preset is not None:
+            st.caption(
+                f"叠加指标 {overlay['name']} (百分点): 当前 "
+                f"{cur_v:.{prec}f} · 均值 {mean_v:.{prec}f}"
+                f" · 较均值 {dev:+.2f}% · 使用左侧独立纵轴, 虚线为区间均值; "
+                "ERP 为数据商直接给出的股债利差 (沪深300 日频 / 标普500 月频), "
+                "可为负值, 0 线为股债平衡线。"
+            )

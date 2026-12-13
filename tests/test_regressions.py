@@ -801,6 +801,17 @@ def test_save_watchlist_rejects_non_list(tmp_path):
     assert storage.load_watchlist(p)["watchlist"][0]["symbol"] == "AAPL"
 
 
+def test_save_watchlist_rejects_non_object_rows_without_clearing(tmp_path):
+    """元素级畸形也必须报错: 静默跳过后写空数组会把整份自选清掉."""
+    p = tmp_path / "watchlist.json"
+    storage.save_watchlist({"watchlist": [{"symbol": "AAPL"}]}, p)
+    with pytest.raises(storage.CorruptDataError):
+        storage.save_watchlist({"watchlist": ["AAPL", "MSFT"]}, p)
+    with pytest.raises(storage.CorruptDataError):
+        storage.save_watchlist({"watchlist": [None]}, p)
+    assert storage.load_watchlist(p)["watchlist"][0]["symbol"] == "AAPL"
+
+
 # ---------------------------------------------------------------------------
 # symbols
 # ---------------------------------------------------------------------------
@@ -942,6 +953,38 @@ def test_fundamentals_batch_failure_does_not_negative_cache(monkeypatch):
     out = fundamentals.fetch_book_values(["AAPL"])
     assert out == {"AAPL": None}
     assert written == []
+
+
+def test_fundamentals_partial_eodhd_plus_yfinance_failure_not_negative_cached(
+    monkeypatch, tmp_path
+):
+    """EODHD 只返回部分字段 + yfinance 失败时, 缺失字段不能写「已确认没有」.
+
+    否则一次临时网络失败会把该字段锁进 6h 负缓存, 期间市值/PB 提醒一直
+    显示缺失; 这是 *_checked 语义最容易写错的分支。
+    """
+    from tracker import eodhd
+
+    monkeypatch.setattr(cache_mod, "CACHE_DB", tmp_path / "fund.db")
+    cache_mod._ensure_db()
+    monkeypatch.setattr(eodhd, "fundamentals_mode", lambda cfg=None: "primary")
+    monkeypatch.setattr(
+        fundamentals,
+        "_eodhd_metrics",
+        lambda symbols: {
+            s: {"book_value": 5.0, "market_cap": None} for s in symbols
+        },
+    )
+
+    def boom(symbols):
+        raise RuntimeError("yfinance down")
+
+    monkeypatch.setattr(fundamentals, "_fund_metrics", boom)
+    assert fundamentals.fetch_market_caps(["AAPL"]) == {"AAPL": None}
+
+    row = cache_mod.get_fundamentals_meta(["AAPL"])["AAPL"]
+    assert row["book_value"] == 5.0
+    assert row["market_cap_checked"] is False
 
 
 # ---------------------------------------------------------------------------

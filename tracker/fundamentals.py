@@ -28,15 +28,29 @@ _METRICS_TTL = 21600  # 秒 (6h); book_value 属低频报表数据
 _METRICS_WORKERS = 8
 
 
+class _FundMetrics(dict):
+    """yfinance 基本面结果 + 单代码失败集合.
+
+    普通 dict 调用方 (测试桩/旧调用方) 无需感知 ``failed``; 真实实现把
+    「请求抛异常/空响应」的代码记进 ``failed``, 让上层区分「确认没有该字段」
+    与「这次没拿到」, 避免把临时故障写进 6h 负缓存。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed: set[str] = set()
+
+
 def _fund_metrics(symbols: list[str]) -> dict[str, dict[str, float | None]]:
     """yfinance Ticker.get_info 批量拉取 → {symbol: {book_value, market_cap}}.
 
     单代码失败只跳过该代码 (与旧 OpenBB provider 一致); 全部失败时抛错,
     让上层区分「临时故障」与「确认无数据」, 不把一次断网写成 6h 负缓存。
+    返回的 dict 带 ``failed`` 属性 (单代码失败集合), 供上层做字段级负缓存判断。
     """
     unique = list(dict.fromkeys(symbols))
     if not unique:
-        return {}
+        return _FundMetrics()
 
     def _one(sym: str):
         try:
@@ -55,13 +69,14 @@ def _fund_metrics(symbols: list[str]) -> dict[str, dict[str, float | None]]:
         }
         return sym, vals, None
 
-    out: dict[str, dict[str, float | None]] = {}
+    out: _FundMetrics = _FundMetrics()
     errors: list[BaseException] = []
     workers = min(_METRICS_WORKERS, len(unique))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for sym, vals, err in pool.map(_one, unique):
             if err is not None:
                 errors.append(err)
+                out.failed.add(sym)
             elif vals is not None:
                 out[sym] = vals
     if errors and not out:
@@ -209,8 +224,13 @@ def _fill_fundamentals(out: dict[str, dict], missing: list[str]) -> None:
         except Exception:  # noqa: BLE001 - 基本面失败不阻断快照/提醒主流程
             # 整批失败 (网络/某个不支持的代码让 yfinance 整批抛错) 时不能给
             # 每个 pending 都写负缓存: 一只坏代码会让同批其它标的 6 小时内
-            # 都不再重试。留空 (fresh 无该键) 即「未确认」, 下轮仍会取。
+            # 都不再重试。整批视为未确认, 下轮仍会取。
             ob = {}
+            unconfirmed.update(pending)
+        else:
+            # 单代码失败 (部分批次成功) 同样不能把该代码缺失字段写成
+            # 「已确认没有」; 尤其 EODHD 只返回了部分字段时。
+            unconfirmed.update(getattr(ob, "failed", set()))
         for s in pending:
             if s in ob:
                 fresh[s] = _merge_fill(fresh.get(s), ob.get(s))

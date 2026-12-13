@@ -25,3 +25,10 @@ def test_read_state_stale_and_malformed_timestamps(tmp_path):
     # 手改/半截写入的 ts 不能抛 TypeError, 按过期处理
     p.write_text(json.dumps({"status": "ok", "ts": "not-a-number"}), encoding="utf-8")
     assert read_state(p, max_age=60) is None
+
+
+def test_read_state_non_utf8_file_returns_none(tmp_path):
+    """损坏的状态文件 (非 UTF-8) 不能让 UI 轮询抛 UnicodeDecodeError."""
+    p = tmp_path / "state.json"
+    p.write_bytes(b'{"status": "\xff\xfe"}')
+    assert read_state(p, max_age=60) is None

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 
 import requests
 
@@ -30,8 +31,10 @@ def suggest_raw(query: str) -> list[dict] | None:
         "count": "40",
     }
     try:
+        # requests 的 timeout 必须绑进被调用函数: with_timeout 的第二个
+        # 位置参数本身就叫 timeout, 再传 timeout= 会直接 TypeError。
         resp = with_timeout(
-            requests.get,
+            partial(requests.get, timeout=_TIMEOUT),
             _TIMEOUT,
             _SUGGEST_URL,
             params=params,
@@ -39,7 +42,6 @@ def suggest_raw(query: str) -> list[dict] | None:
                 "User-Agent": "Mozilla/5.0",
                 "Referer": "https://www.eastmoney.com/",
             },
-            timeout=_TIMEOUT,
         )
         data = resp.json()
     except Exception:

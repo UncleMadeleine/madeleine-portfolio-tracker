@@ -51,12 +51,19 @@ from .webdav_client import (  # noqa: F401 - 兼容再导出
     enabled_for,
     load_config,
     managed_files,
-    reset_cache,
 )
+from .webdav_client import reset_cache as _reset_client_cache
 
 # 进程内自动拉取节流: (url, name, local_path) -> monotonic 时间
 _last_pull: dict[tuple[str, str, str], float] = {}
 _sync_lock = threading.RLock()
+
+
+def reset_cache() -> None:
+    """清空配置缓存与自动拉取节流 (测试 / 手改配置后需要立即生效时调用)."""
+    with _sync_lock:
+        _last_pull.clear()
+    _reset_client_cache()
 
 
 def _raise_errors(cfg: dict, override: bool | None) -> bool:
@@ -179,7 +186,10 @@ def pull(
         etag = st.get("etag")
         url = _remote_url(cfg, name)
         headers = {}
-        if etag and not force:
+        # 本地缓存文件不存在时不能只发条件请求: 远端未变会返回 304,
+        # 而调用方随后拿不到本地文件 → 读成空组合, 下一次保存再把空数据
+        # 推回远端 (静默清空). 缺文件必须无条件 GET 完整拉取恢复。
+        if etag and not force and lp.exists():
             headers["If-None-Match"] = etag
         try:
             status, resp_headers, remote = _request("GET", url, cfg, headers=headers)
@@ -579,7 +589,14 @@ def pull_if_enabled(
     now = time.monotonic()
     with _sync_lock:
         last = _last_pull.get(key)
-        if not force and last is not None and now - last < ttl:
+        # 本地缓存文件不存在时不能命中节流: 否则删文件后 30s 内 load 会读到
+        # 空组合, 下一次保存可能把空数据推回远端。缺文件必须立即拉取恢复。
+        if (
+            not force
+            and Path(local_path).exists()
+            and last is not None
+            and now - last < ttl
+        ):
             return None
         _last_pull[key] = now
     return pull(name, local_path, force=force, cfg=cfg)

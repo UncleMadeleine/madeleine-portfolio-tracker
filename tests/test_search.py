@@ -72,6 +72,39 @@ def test_suggest_merged_none_on_total_failure(monkeypatch):
     assert suggest_merged("腾讯") is None
 
 
+def test_suggest_raw_actually_sends_request_with_timeout(monkeypatch):
+    """回归: requests 的 timeout 不能与 with_timeout 的 timeout 形参冲突.
+
+    之前把 timeout= 直接传给 with_timeout, 每次都在调用 requests 前抛
+    ``TypeError: got multiple values for argument 'timeout'``, 又被兜底
+    except 静默吞掉 —— 东财搜索源实际完全不可用。
+    """
+    import tracker.providers.em_suggest as em
+
+    seen: dict = {}
+
+    class _Resp:
+        def json(self):
+            return {
+                "QuotationCodeTable": {
+                    "Data": [_em_row("00700", "腾讯控股", "港股")]
+                }
+            }
+
+    def fake_get(url, **kwargs):
+        seen["url"] = url
+        seen["timeout"] = kwargs.get("timeout")
+        return _Resp()
+
+    monkeypatch.setattr(em.requests, "get", fake_get)
+    rows = em.suggest_raw("腾讯")
+
+    assert seen["url"] == em._SUGGEST_URL
+    assert seen["timeout"] == em._TIMEOUT
+    assert rows is not None
+    assert rows[0]["Code"] == "00700"
+
+
 # ---------- GlobalStocksProvider.search (IBKR → yfinance → 代码直查/本地目录) ----------
 
 

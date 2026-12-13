@@ -676,6 +676,7 @@ tests/                  单元测试（离线, mock）
 ## 配置 IBKR 连接
 
 - `ibkr.json` 含连接参数与**交易所映射**（`exchanges`）。Gateway 模式：`"mode": "paper"` 模拟盘（4002）/ `"live"` 实盘（4001），默认 paper；写 `"port"` 可显式指定任意端口（如 TWS 7496/7497）。环境变量 `IBKR_MODE=live` 可临时覆盖
+- `client_id` 是多进程分槽的**起始值**：warm、Streamlit、CLI 各自通过 `var/ibkr-client-<id>.lock` 独占一个槽位（默认 17、18、19…），不同进程可同时连接 Gateway；无需手工为每个进程改 `ibkr.json`
 - 配置文件缺字段时自动继承模板/兜底值；所有下划线开头的字段（`_comment` / `_说明`）会被忽略
 - 不想在项目目录放配置文件时，可用环境变量指向其他路径：
 
@@ -912,7 +913,11 @@ CLI 不再依赖前端进程做缓存保温：`python -m tracker.cli warm` 可�
 
 常驻保温全机只保留一个：`warm --interval` 与 Streamlit 启动时的内置保温共用
 `var/warm.lock` 选举 leader，后启动者自动让位（第二个 CLI 常驻进程会原地等待，
-leader 退出后自动接管），避免两个进程重复刷新同一批代码放大数据源限流。
+leader 退出后自动接管），避免两个进程重复刷新同一批代码放大数据源限流。leader
+持锁期间前端只读缓存、不再发起页面级自动刷新；只有缓存完全缺失或用户手动刷新时
+才回源。需要回源时各进程会通过 `var/ibkr-client-<id>.lock` 自动领取不同的 IBKR
+clientId（从 `ibkr.json` 的 `client_id` 起顺延），因此 warm / 前端 / CLI 可以
+同时按正常源链使用 IBKR，而不会互相报 Error 326。
 
 **给 AI 的完整操作手册**（子命令速查、代码规范、数据源优先级、配置文件字段、常见操作流程、
 注意事项）随仓库分发在 [`skills/portfolio-tracker/SKILL.md`](skills/portfolio-tracker/SKILL.md)，

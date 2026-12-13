@@ -124,14 +124,26 @@ def _refresh_state(key: tuple) -> tuple[bool, float | None]:
     return warm_mod.refresh_state(key)
 
 
-def _start_refresh(key: tuple, plan: dict) -> bool:
+def _start_refresh(key: tuple, plan: dict, *, allow_external: bool = False) -> bool:
     """启动一次后台刷新 (行情 + 汇率); 返回是否真正发起.
 
     实现与进程级保温线程共用 tracker.services.warm: 同 key 不并发、失败
-    节流、线程内只跑取数链路 (不碰 st.* API)。
+    节流、线程内只跑取数链路 (不碰 st.* API)。``allow_external`` 用于缓存
+    完全缺失时仍需补取, 即使常驻 warm 正持锁。
     """
-    return warm_mod.start_refresh(key, plan)
+    return warm_mod.start_refresh(key, plan, allow_external=allow_external)
 
+
+def _external_warm_leader() -> bool:
+    """常驻 warm 是否正在负责自动刷新.
+
+    持锁期间页面只读缓存, 不再发起页面级自动刷新; 缓存缺失/手动刷新仍走
+    正常取数链路 (IBKR clientId 由 ibkr_client_ids 跨进程分配)。
+    """
+    try:
+        return bool(warm_mod.warm_lock_held_by_other())
+    except Exception:  # noqa: BLE001 - 锁探测失败按无外部 leader 处理
+        return False
 
 
 def _fetch_quotes_with_progress(
@@ -221,6 +233,10 @@ def _load_quotes_cached(
         # fetchable, get_quotes 的 errors 不可能包含它们, 直接 return out
         # 会让用户看不到「代码无法识别」
         return out[0], {**errors, **out[1]}, out[2]
+    # 有代码完全没缓存时必须补取 (走正常源链); 只是陈旧且全部有缓存时,
+    # 常驻 warm 持锁则把自动刷新交给它, 页面只展示缓存。
+    if len(hits) == len(fetchable) and _external_warm_leader():
+        return hits, errors, []
     # 陈旧数据秒渲染 + 挂后台刷新
     plan["dirty"] = True
     return hits, errors, []
@@ -333,6 +349,10 @@ def _first_screen_watchdog() -> None:
     plan = st.session_state.get(_PLAN_KEY)
     if not plan:
         return
+    if _external_warm_leader() and not _plan_has_missing(plan):
+        # 自动刷新由常驻 warm 负责; 页面看门狗不重复回源。若缓存已缺代码,
+        # 仍放行下面的补取路径 (缺失数据不能一直等下一轮 warm)。
+        return
     key = _plan_key(plan)
     inflight, done = _refresh_state(key)
     if not plan.get("dirty") and not inflight:
@@ -349,7 +369,9 @@ def _first_screen_watchdog() -> None:
         return
     # 完成事件已消费但数据仍脏 (网络中断/代码失效): 到最短间隔才补刷
     if done is None or time.time() - done >= _REFRESH_MIN_INTERVAL:
-        if _start_refresh(key, plan):
+        if _start_refresh(
+            key, plan, allow_external=_plan_has_missing(plan)
+        ):
             plan["base"] = time.time()
             st.caption(":material/sync: 数据后台刷新中, 先展示缓存数据…")
 
@@ -372,6 +394,14 @@ def _plan_data_age(plan: dict) -> float:
     if checked_at:
         age += max(0.0, time.time() - checked_at)
     return age
+
+
+def _plan_has_missing(plan: dict) -> bool:
+    """计划中是否有完全没缓存的行情/汇率 (必须由页面补取)."""
+    return (
+        plan.get("q_age") == float("inf")
+        or plan.get("f_age") == float("inf")
+    )
 
 
 def _plan_needs_periodic_refresh(plan: dict) -> bool:

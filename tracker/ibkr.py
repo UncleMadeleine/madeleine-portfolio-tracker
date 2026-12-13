@@ -17,6 +17,7 @@ TTM 股息率: ``fetch_dividend_yields`` 走 generic tick 456
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import ibkr_client_ids
 from .config import load_json_object, merge_config, resolve_config_path
 from .paths import TEMPLATES_DIR, data_home
 from .providers.base import Quote
@@ -43,6 +45,8 @@ from .util import finite_float as _f
 # 模板随包分发, env IBKR_CONFIG 优先于两者
 DEFAULT_CONFIG = data_home() / "ibkr.json"
 EXAMPLE_CONFIG = TEMPLATES_DIR / "ibkr.example.json"
+
+logger = logging.getLogger(__name__)
 
 # 兜底: 无任何配置文件时的最小非敏感连接默认 (IB Gateway 本机默认, 非凭据)
 _FALLBACK: dict = {
@@ -68,6 +72,8 @@ def _mode_port(cfg: dict) -> int:
 
 
 _UNAVAILABLE_TTL = 60.0
+#: 同一进程遇到外部程序占用 clientId 时最多换槽次数 (Error 326 会立即返回)
+_CLIENT_ID_ATTEMPTS = 3
 _client = None
 _unavailable: tuple[str, float] | None = None
 # ib_async 连接不是线程安全的, 且 Gateway 对同一 clientId 只允许一条连接:
@@ -142,6 +148,8 @@ def reset() -> None:
                 old.disconnect()
             except Exception:  # noqa: BLE001 - 关闭失败不影响重置状态
                 pass
+        # 连接已断开才释放 clientId 槽位, 让其它进程可立即接管。
+        ibkr_client_ids.release()
 
 
 def has_connection() -> bool:
@@ -196,47 +204,87 @@ def _get_client_locked(cfg: dict):
     if mode not in _MODE_PORTS:
         _unavailable = (f"未知 mode: {mode!r} (可选: paper/live)", time.time())
         return None
-    ib = None
     try:
-        m = _ib_module()
-        ib = m.IB()
-        kwargs = dict(
-            clientId=int(cfg["client_id"]),
-            timeout=float(cfg["connect_timeout"]),
-            readonly=True,
-        )
+        base_client_id = int(cfg["client_id"])
+    except (TypeError, ValueError):
+        base_client_id = 17
+    # 同一 clientId 被其它进程占用时 Gateway 会立即回 Error 326; 换下一个
+    # 空闲槽位重试。本地进程之间的冲突已由槽位锁避免, 这里只兜底外部程序。
+    tried: set[int] = set()
+    for attempt in range(_CLIENT_ID_ATTEMPTS):
+        client_id = ibkr_client_ids.acquire(base_client_id, exclude=tried)
+        ib = None
+        collisions: list[str] = []
+
+        def _on_ib_error(reqId, errorCode, errorString, contract, _sink=collisions):
+            if int(errorCode) == 326:
+                _sink.append(str(errorString or "client id already in use"))
+
         try:
-            kwargs["fetchFields"] = m.StartupFetchNONE
-        except AttributeError:
-            pass
-        ib.connect(
-            cfg["host"],
-            _mode_port(cfg),
-            **kwargs,
-        )
-        # ib_async 默认 RequestTimeout=0 (无超时): reqTickers 对不返回的合约
-        # 会永久挂起并拖死页面。统一给所有阻塞请求上硬超时。
-        ib.RequestTimeout = _IBKR_CHUNK_TIMEOUT
-        ib.reqMarketDataType(int(cfg["market_data_type"]))
-        stale, _client = _client, ib
-        if stale is not None:
-            # 旧连接已断但仍持有 socket/后台线程: 覆盖前显式关闭, 否则每次
-            # 重连都泄漏一条连接和一个 ib_async 事件循环线程。
+            m = _ib_module()
+            ib = m.IB()
+            ib.errorEvent += _on_ib_error
+            kwargs = dict(
+                clientId=client_id,
+                timeout=float(cfg["connect_timeout"]),
+                readonly=True,
+            )
             try:
-                stale.disconnect()
-            except Exception:  # noqa: BLE001 - 关闭旧连接失败不应否定新连接
+                kwargs["fetchFields"] = m.StartupFetchNONE
+            except AttributeError:
                 pass
-        return ib
-    except Exception as e:
-        # connect 成功但后续握手/市场数据类型设置失败时, 连接已建立;
-        # 不 disconnect 会留下一条 socket + ib_async 事件循环线程。
-        if ib is not None:
-            try:
-                ib.disconnect()
-            except Exception:  # noqa: BLE001 - 清理失败不掩盖真实错误
-                pass
-        _unavailable = (_conn_fail_reason(e, cfg), time.time())
-        return None
+            ib.connect(
+                cfg["host"],
+                _mode_port(cfg),
+                **kwargs,
+            )
+            # ib_async 默认 RequestTimeout=0 (无超时): reqTickers 对不返回的合约
+            # 会永久挂起并拖死页面。统一给所有阻塞请求上硬超时。
+            ib.RequestTimeout = _IBKR_CHUNK_TIMEOUT
+            ib.reqMarketDataType(int(cfg["market_data_type"]))
+            stale, _client = _client, ib
+            if stale is not None:
+                # 旧连接已断但仍持有 socket/后台线程: 覆盖前显式关闭, 否则每次
+                # 重连都泄漏一条连接和一个 ib_async 事件循环线程。
+                try:
+                    stale.disconnect()
+                except Exception:  # noqa: BLE001 - 关闭旧连接失败不应否定新连接
+                    pass
+            if client_id != base_client_id:
+                logger.info(
+                    "IBKR client_id %s 已被占用, 本进程改用 %s",
+                    base_client_id,
+                    client_id,
+                )
+            return ib
+        except Exception as e:
+            # connect 成功但后续握手/市场数据类型设置失败时, 连接已建立;
+            # 不 disconnect 会留下一条 socket + ib_async 事件循环线程。
+            if ib is not None:
+                try:
+                    ib.disconnect()
+                except Exception:  # noqa: BLE001 - 清理失败不掩盖真实错误
+                    pass
+            ibkr_client_ids.release(client_id)
+            if collisions and attempt < _CLIENT_ID_ATTEMPTS - 1:
+                tried.add(client_id)
+                continue
+            if collisions:
+                reason = (
+                    f"IBKR clientId 冲突 (已尝试 {sorted(tried | {client_id})}): "
+                    f"{collisions[-1]}"
+                )[:400]
+            else:
+                reason = _conn_fail_reason(e, cfg)
+            _unavailable = (reason, time.time())
+            return None
+        finally:
+            if ib is not None:
+                try:
+                    ib.errorEvent -= _on_ib_error
+                except Exception:  # noqa: BLE001 - 事件解绑失败不影响连接结果
+                    pass
+    return None
 
 
 def _conn_fail_reason(err: Exception, cfg: dict) -> str:

@@ -349,6 +349,42 @@ class TestFirstScreenStaleWhileRevalidate:
         assert any("2,840" in str(m.value) for m in at.metric)
         assert not _plan_dirty(at)
 
+    def test_external_warm_leader_keeps_page_read_only(
+        self, monkeypatch, tmp_path, _clean_quote_state
+    ):
+        """常驻 warm 持锁: 全部代码只有陈旧缓存时, 页面只读不重复回源."""
+        _seed_quotes({"AAPL": 100.0}, age_seconds=600)
+        fake = _recording_quotes(200.0)
+        monkeypatch.setattr(app_mod, "ensure_warmers", lambda: None)
+        monkeypatch.setattr(warm_mod, "warm_lock_held_by_other", lambda: True)
+
+        at = _boot(monkeypatch, tmp_path, get_quotes=fake)
+        assert any("1,420" in str(m.value) for m in at.metric)
+        assert not _plan_dirty(at)
+        assert not any("后台刷新中" in c.value for c in at.caption)
+
+        # 看门狗/下一次 rerun 也不能因为「陈旧」自行回源
+        at.run(timeout=60)
+        assert not fake.calls
+
+    def test_external_warm_leader_still_fills_missing_cache(
+        self, monkeypatch, tmp_path, _clean_quote_state
+    ):
+        """常驻 warm 持锁但缓存缺代码: 页面仍走正常源链补取缺失项."""
+        _seed_quotes({"AAPL": 100.0}, age_seconds=30)
+        holdings = [
+            {"symbol": "AAPL", "quantity": 2, "avg_cost": 100},
+            {"symbol": "MSFT", "quantity": 1, "avg_cost": 300},
+        ]
+        fake = _recording_quotes(200.0)
+        monkeypatch.setattr(app_mod, "ensure_warmers", lambda: None)
+        monkeypatch.setattr(warm_mod, "warm_lock_held_by_other", lambda: True)
+
+        at = _boot(monkeypatch, tmp_path, holdings=holdings, get_quotes=fake)
+        assert _wait_for(lambda: fake.calls), "缓存缺失应触发页面补取"
+        at.run(timeout=60)
+        assert any("4,260" in str(m.value) for m in at.metric)
+
     def test_partial_quotes_render_available_then_fill_missing(
         self, monkeypatch, tmp_path, _clean_quote_state
     ):

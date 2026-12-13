@@ -173,16 +173,24 @@ def refresh_state(key: tuple) -> tuple[bool, float | None]:
     return _quote_coordinator.state(key)
 
 
-def start_refresh(key: tuple, plan: dict) -> bool:
+def start_refresh(key: tuple, plan: dict, *, allow_external: bool = False) -> bool:
     """启动一次后台刷新 (行情 + 汇率); 返回是否真正发起.
 
     同 key 不并发 + 最短重试间隔由 RefreshCoordinator 统一处理。线程内只跑
     纯取数链路 (providers/akshare + SQLite, 不碰任何 st.* API):
     st.cache_data 依赖 ScriptRunner 上下文, 后台线程调用会炸; 磁盘缓存的
     读取在 get_quotes/get_fx_rates 内部, 新鲜项仍秒回不发网络。
+
+    ``allow_external``: 外部 warm 持锁时, 页面仍可为「完全缺失的缓存」补取
+    (数据不能一直等下一轮 warm); 只是陈旧但可展示的数据仍由 warm 负责。
     """
     q_args = plan.get("quotes")
     f_args = plan.get("fx")
+
+    # 常驻 warm 持锁时自动刷新由它负责; 页面/其它调用方不要重复回源。
+    # 手动刷新走 prices.get_quotes(refresh=True), 不经过这里。
+    if not allow_external and warm_lock_held_by_other():
+        return False
 
     def _run() -> None:
         try:

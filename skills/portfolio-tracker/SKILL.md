@@ -1,6 +1,6 @@
 ---
 name: portfolio-tracker
-description: Use when the user asks to check or manage their investment portfolio, holdings, watchlist, stock prices, price-threshold alerts, exchange rates, historical NAV, wallet NAV, on-chain wallet history, fundamentals / valuation (PE, PB, dividend yield, filings), IBKR sync, Longport (长桥) quotes/positions/login, EODHD (BYOK) status/config, data-source health / data doctor, online provider contracts, or quote cache in this repo (madeleine-portfolio-tracker). Trigger keywords: 持仓, 组合, 自选, watchlist, 股票, 行情, 报价, quote, 基本面, fundamentals, 估值, PE, PB, 股息率, 财报, filings, 汇率, fx, IBKR, 长桥, longport, EODHD, BYOK, 快照, snapshot, 净值, nav, 历史净值, 钱包净值, wallet-nav, 链上钱包, 钱包历史, 缓存, 缓存保温, 预热, warm, 数据健康, doctor, 成功率, 契约测试, K线, kline, 指数, index, 导入, import, 搜索, search, 对比, compare. Operate it through the CLI `python -m tracker.cli <子命令>` (alias `python -m tracker`). Also covers editing portfolio.json / watchlist.json / ibkr.json / longport.json / eodhd.json / wallet_history.json and the Yahoo symbol conventions.
+description: Use when the user asks to check or manage their investment portfolio, holdings, watchlist, stock prices, price-threshold alerts, exchange rates, historical NAV, wallet NAV, on-chain wallet history, fundamentals / valuation (PE, PB, dividend yield, filings), IBKR sync, LongBridge/Longport (长桥) quotes/positions/login, EODHD (BYOK) status/config, data-source health / data doctor, online provider contracts, or quote cache in this repo (madeleine-portfolio-tracker). Trigger keywords: 持仓, 组合, 自选, watchlist, 股票, 行情, 报价, quote, 基本面, fundamentals, 估值, PE, PB, 股息率, 财报, filings, 汇率, fx, IBKR, 长桥, longport, longbridge, EODHD, BYOK, 快照, snapshot, 净值, nav, 历史净值, 钱包净值, wallet-nav, 链上钱包, 钱包历史, 缓存, 缓存保温, 预热, warm, 数据健康, doctor, 成功率, 契约测试, K线, kline, 指数, index, 导入, import, 搜索, search, 对比, compare. Operate it through the CLI `python -m tracker.cli <子命令>` (alias `python -m tracker`). Also covers editing portfolio.json / watchlist.json / ibkr.json / longport.json / eodhd.json / wallet_history.json and the Yahoo symbol conventions.
 ---
 
 # Madeleine Portfolio Tracker CLI
@@ -51,7 +51,7 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 | `compare` | 多股走势对比 (归一化) | `compare AAPL 0700.HK 600519.SS`, `compare AAPL NVDA --json`, `--raw` 不归一化 (原币种), `--ratio 分子 分母` 额外画比例线 (默认原币比值, `--ratio-fx` 历史汇率调整), `--metric mcap` 市值对比 (统一折算 `--currency`, 缺省组合基础货币), `--refresh` 强制刷新 (含比例线汇率缓存) |
 | `index-kline` | 宏观/风险指数K线 (IX.<KEY>) | `index-kline IX.DXY --months 12`, `index-kline IX.CSI300 --list` (指数默认无成交量副图, `--volume` 才显示) |
 | `import` | 统一持仓导入 (ibkr/longport/wallet/file) | `import ibkr --dry-run`, `import longport --dry-run`, `import wallet eth 0x... --dry-run`, `import file 持仓.csv --dry-run` |
-| `longport-login` | 长桥 OAuth 登录 (浏览器授权) | `longport-login` (token 缓存于 ~/.longport/openapi/tokens/<client_id>, 自动刷新), `longport-login --json` 只出授权 URL (供脚本), `-o <文件>` 写 URL 到文件 |
+| `longport-login` | 长桥 OAuth 登录 (浏览器授权) | `longport-login` (token 由 SDK 缓存于 ~/.longbridge/openapi/tokens/<client_id>, 旧 SDK 为 ~/.longport/..., 自动刷新), `longport-login --json` 只出授权 URL (供脚本), `-o <文件>` 写 URL 到文件 |
 | `eodhd` | EODHD BYOK 状态/连通性自检 | `eodhd status`, `eodhd status --json`, `eodhd test AAPL 0700.HK --json` (token 未配置时 status 说明原因, test 退出码 2) |
 | `webdav` | WebDAV 远端持仓/自选同步 | `webdav status`, `webdav status --check --json`, `webdav pull portfolio --force`, `webdav push watchlist --force` |
 | `report` | 自选监控阈值报告 | `report -f json -o report.json`, `report -f csv -w 科技` |
@@ -220,12 +220,13 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
     删除某个键即用内置默认路由
   - **开发 IBKR 相关功能前必读 `docs/ibkr-readonly-api.md`**: 本项目只用只读 API
     (行情/K线/汇率/持仓), 禁写 API (下单/撤单/订单信息查询, 只读模式下不可得)
-- `longport.json`: 长桥 (LongPort) OpenAPI 接入 (`pip install longport` 后可用; env `LONGPORT_CONFIG` 可指定其他路径):
+- `longport.json`: 长桥 (LongPort) OpenAPI 接入 (`pip install longbridge` 优先, 旧 `longport` 自动回退; env `LONGPORT_CONFIG` 可指定其他路径):
   - 模板随包分发 `tracker/templates/longport.example.json`; `tracker init` 生成数据目录下的真实配置
   - `auth: oauth` (推荐): 填入 OAuth 客户端注册返回的 `client_id` (注册命令见模板),
     然后 `tracker longport-login` 或 UI 导入页「长桥账户」标签登录; token 由 SDK
     缓存于 ~/.longbridge/openapi/tokens/<client_id> 并自动刷新 (新 longbridge SDK,
-    与 longbridge CLI 共享); 旧 longport SDK 使用 ~/.longport/openapi/tokens/<client_id>
+    与 longbridge CLI 共享); 旧 longport SDK 使用 ~/.longport/openapi/tokens/<client_id>,
+    两套 token 不互通 (切换 SDK 后需重新登录)
   - `auth: apikey`: 开发者中心 User Center 的 app_key/app_secret/access_token (90 天过期)
   - UI 登录引导在独立子进程运行 (SDK OAuth build 会冻结嵌入它的解释器), 状态文件
     <数据目录>/var/longport_oauth_state.json, 事件流: starting → waiting(含授权 URL) → ok/error

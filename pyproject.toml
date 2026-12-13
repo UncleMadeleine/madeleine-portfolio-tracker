@@ -26,7 +26,7 @@ classifiers = [
 dynamic = ["version"]
 
 # 核心依赖: 行情取数 (yfinance/akshare) + 数据处理。
-# ib_async / longport 为可选增强 (用时惰性导入, 未装自动回退);
+# ib_async / longbridge (旧 longport 回退) 为可选增强 (用时惰性导入, 未装自动回退);
 # streamlit / plotly 仅 UI 与 CLI HTML 图表需要 → 拆 extras, CLI-only
 # 的 Agent 用户不必拖 ~1GB 的 UI 依赖。
 dependencies = [

@@ -4,7 +4,8 @@
 # 构建 (默认含 UI 依赖):
 #   docker build -t madeleine-tracker .
 # 附带可选增强 (IBKR / 长桥):
-#   docker build --build-arg EXTRAS=ui,ibkr,longport -t madeleine-tracker .
+#   docker build --build-arg EXTRAS=ui,ibkr,longbridge -t madeleine-tracker .
+# 需要旧 longport SDK 时改用 EXTRAS=ui,ibkr,longport (两套 SDK 只需装一个)。
 #
 # 运行:
 #   docker run -p 8501:8501 -v tracker-data:/data madeleine-tracker

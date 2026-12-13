@@ -23,7 +23,7 @@ Madeleine Portfolio Tracker 是一款**本地优先**的投资组合追踪工具
 
 - **多币种持仓追踪** — 自动汇率换算，统一基础货币展示
 - **自选股阈值提醒** — 价格 / 市净率 (PB) / 总市值 (mcap) / TTM 股息率四指标基准，两级上限/下限，触发分级，距离预测；`--yield` 可给整张自选表补 TTM 股息率列；TTM 取数链直接复用「实时行情」的源顺序（IBKR / 长桥 / Yahoo / EODHD；东财快照没有股息率字段会自动跳过）
-- **长桥 (LongPort) 行情接入** — 可选行情/历史/持仓源（OAuth 登录），自带 PB (calc_indexes 实时口径) 反推每股净资产，失败自动回退默认数据源
+- **长桥 (LongPort) 行情接入** — 可选行情/历史/持仓源（OAuth 登录；优先新 `longbridge` SDK，旧 `longport` 自动回退），自带 PB (calc_indexes 实时口径) 反推每股净资产，失败自动回退默认数据源
 - **EODHD 付费源 (BYOK)** — 自备 token 的增强源：历史 K 线默认在 yfinance 之前（拆股+分红复权），实时行情默认仅在默认源失败时兜底（`quotes=primary` 时走 `s=` 批量，每批 15 个代码）；PB/市值可用 EODHD fundamentals 补/替换 yfinance；LSE 便士折算、`.IL` 豁免、按交易所映射 EODHD ticker；未配置 token 时完全不影响免费链路
 - **K 线蜡烛图** — 日K / 周K / 月K，MA 均线，成交量，MACD / RSI / KDJ / 布林带，滑动模式默认加载上市以来全量历史
 - **宏观/风险指数K线** — 独立 IX.<KEY> 代码规范（美元指数 / VIX / 沪深 300 / 商品期货主力连续（黄金·白银·鸡蛋·豆粕·豆一·豆二·生猪·碳酸锂）/ COMEX 黄金·白银与 WTI·布伦特原油 / 金银比 IX.GOLDSILVER·金油比 IX.GOLDOIL 派生指数 / 美债 2 年期与 10Y-2Y·10Y-3M 倒挂利差（FRED 日频，完整历史）/ 美国信用利差 IG·BBB·HY·CCC OAS（FRED 日频，约 3 年滚动窗口）/ 铀现货与长协价（Cameco 月度 U3O8）/ 水泥网建材指数 / 恒生官网港股指数（恒生指数·国企·恒生科技·红筹·恒生综合·恒指波幅 等共 12 个）/ 恒生AH股溢价指数 / 现成股债性价比沪深300股债利差 IX.CSI300_ERP·标普500 ERP IX.SP500_ERP 等，共 66 个，`index-kline --list` 可查全部），独立页面与 `index-kline` 子命令，独立 provider 源链；金银比/金油比可直接当作指数查询，也可叠加在其它指数K线上（左侧独立纵轴）；IG/BBB/HY/CCC OAS 信用利差同样可作为叠加指标画在任意指数K线上（FRED 日频、单位百分点，CDS 的免费代理，约 3 年滚动窗口）；两条 ERP 序列由数据源直接给出（非两条腿拼装）：沪深300 日频来自乐咕乐股，标普500 月频来自 eco3min CSV，均可直接查询或叠加（单位百分点，可为负，0 线为股债平衡线）
@@ -723,7 +723,7 @@ python -m tracker.cli import ibkr --overwrite        # 覆盖全部持仓
 ### 长桥 (LongPort) 账户
 
 ```bash
-python -m tracker.cli longport-login                  # OAuth 浏览器授权登录（token 缓存于 ~/.longport/，自动刷新）
+python -m tracker.cli longport-login                  # OAuth 浏览器授权登录（token 由 SDK 缓存并自动刷新）
 python -m tracker.cli import longport --dry-run       # 预览长桥账户持仓（港股/美股/沪深）
 python -m tracker.cli import longport --overwrite     # 覆盖全部持仓
 python -m tracker.cli watchlist import-longport --dry-run  # 预览长桥自选分组导入
@@ -741,7 +741,10 @@ python -m tracker.cli watchlist import-longport --overwrite  # 覆盖现有自�
 迁移到接替代码，无接替码的跳过并说明。
 
 - 认证配置在数据目录下的 `longport.json`（模板 `tracker/templates/longport.example.json` 随包分发，`tracker init` 生成；已 gitignore）：推荐 `auth: oauth`
-  （填入 OAuth 客户端注册返回的 `client_id`），也支持 `auth: apikey`（开发者中心 app_key/app_secret/access_token，90 天过期）
+  （填入 OAuth 客户端注册返回的 `client_id`），也支持 `auth: apikey`（开发者中心 app_key/app_secret/access_token，90 天过期）。
+  OAuth token 由 SDK 缓存并自动刷新：新 `longbridge` SDK 用 `~/.longbridge/openapi/tokens/<client_id>`
+  （与 `longbridge` CLI 共享），旧 `longport` SDK 用 `~/.longport/openapi/tokens/<client_id>`；
+  两套 SDK 的 token 不互通，切换 SDK 后需重新登录一次
 - 行情接入：各取数子命令加 `--longport`（如 `quote AAPL --longport`），或 `settings.json` `"use_longport": true`；
   默认顺序中 IBKR 在长桥之前，可在设置页拖动调整；长桥失败自动落到下一源
 - 代码映射：内部 `0700.HK` ↔ 长桥 `700.HK`，`600519.SS` ↔ `600519.SH`，`AAPL` ↔
@@ -929,7 +932,7 @@ leader 退出后自动接管），避免两个进程重复刷新同一批代码�
 - A股/港股历史 K 线为前复权（qfq）口径，回填曲线在历史日期的市值/盈亏与当时实际值可能有差异（最新一天一致）；分红/拆股较多的标的历史段仅供看趋势
 - IBKR 行情需本机运行 IB Gateway 且 API 已启用；A股/港股/B股数据若无市场数据订阅，`reqTickers` 可能返回空值，自动回退 Yahoo/akshare
 - IBKR A股经沪深港通通道：沪 `SEHKNTL` / 科创 `SEHKSTAR` / 深 `SEHKSZSE`，计价 CNH；若你的账户显示不同交易所代码，在 `ibkr.json` 的 `exchanges` 中修改对应键（`CN_SH` / `CN_STAR` / `CN_SZ`）；B股合约根据 IBKR 返回的 `SHSE/USD` 或 `SZSE/HKD` 自动识别
-- 长桥行情/持仓需 `pip install longbridge`（优先）或 `pip install longport`（旧 SDK 回退）并完成登录；新 SDK 与 `longbridge` CLI 共享 `~/.longbridge/openapi/tokens/<client_id>`，无需重复授权。未安装/未配置时 `--longport` 与 `import longport` 报可读错误并回退默认数据源
+- 长桥行情/持仓需 `pip install longbridge`（优先）或 `pip install longport`（旧 SDK 回退）并完成登录；新 SDK 与 `longbridge` CLI 共享 `~/.longbridge/openapi/tokens/<client_id>`，无需重复授权（旧 longport token 不复用，切换 SDK 后需重新登录）。未安装/未配置时 `--longport` 与 `import longport` 报可读错误并回退默认数据源
 - EODHD 为 BYOK 付费源：免费套餐 20 次/天；`quotes=primary`/`fundamentals=primary` 都会逐代码消耗调用次数（自选 600+ 时注意额度）；EODHD 行情本身不返回名称/币种/PB/总市值（PB/市值需 `fundamentals` 角色，行情币种用 `currency_overrides` 覆盖例外）；LSE 便士口径可用 `lse_pence` / `lse_gbp_symbols` 调整
 - 数据健康只观测**真实回源**（缓存命中不记录）：窗口内无记录只说明这段时间没打上游，不代表数据新鲜；「组合覆盖」以磁盘缓存为准，从未打开过的自选不会因缺缓存报警（持仓缺行情/持仓缺K线会）。`doctor --probe` 是主动联网，单次失败可能只是限流，需结合窗口成功率看趋势；健康事件保留 7 天/最多 2 万条，`cache clear` 不会删除它。只读数据目录/不希望落盘观测时设 `TRACKER_HEALTH_DISABLE=1` 关闭记录
 
@@ -978,7 +981,7 @@ docker compose exec tracker tracker init   # 首次使用: 生成配置模板
 分发设计要点：
 
 - **依赖拆 extras**（`pyproject.toml`）：核心只装 `yfinance/akshare/pandas`；`[ui]` 才拖
-  streamlit/plotly；`[ibkr]`/`[longport]` 是可选增强（代码里本就惰性导入，未装自动回退）。
+  streamlit/plotly；`[ibkr]`/`[longbridge]` 是可选增强（旧 `[longport]` extra 保留给旧 SDK；代码里本就惰性导入，未装自动回退）。
   Agent 用户装核心即可，不必拖 ~1GB 的 UI 依赖
 - **两个 console scripts**：`tracker`（= `python -m tracker.cli`）与 `tracker-ui`
   （= `streamlit run tracker/ui/app.py`，自动定位包内 app.py + 落深色主题）
@@ -987,8 +990,8 @@ docker compose exec tracker tracker init   # 首次使用: 生成配置模板
   （`tracker/templates/`，随 wheel 分发）生成初始配置
 - **wheel 内容**：仅 `tracker` 包 + 模板 + vendored lightweight-charts JS；sdist 额外带
   tests / skills / docs（MANIFEST.in）；用户数据文件（portfolio.json 等）一律不进包
-- **Docker**：非 root 运行，`TRACKER_HOME=/data` 挂卷持久化，`--build-arg EXTRAS=ui,ibkr,longport`
-  可选带券商依赖；健康检查打 `/_stcore/health`
+- **Docker**：非 root 运行，`TRACKER_HOME=/data` 挂卷持久化，`--build-arg EXTRAS=ui,ibkr,longbridge`
+  可选带券商依赖（需要旧 SDK 时可换成 `ui,ibkr,longport`）；健康检查打 `/_stcore/health`
 
 ---
 

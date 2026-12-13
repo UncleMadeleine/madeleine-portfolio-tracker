@@ -6,6 +6,7 @@
 yfinance>=1.4.0
 akshare>=1.14.0
 ib_async>=1.0.0
+# 长桥: 优先 longbridge, 旧 longport 仅作回退
 longbridge>=4.3.0
 longport>=4.3.0
 streamlit>=1.40.0

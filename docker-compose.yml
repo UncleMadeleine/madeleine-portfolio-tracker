@@ -16,7 +16,7 @@ services:
     build:
       context: .
       args:
-        # 需要 IBKR / 长桥时改 ui,ibkr,longport (镜像更大)
+        # 需要 IBKR / 长桥时改 ui,ibkr,longbridge (镜像更大; 旧 SDK 用 longport)
         EXTRAS: ui
     image: madeleine-tracker
     ports:

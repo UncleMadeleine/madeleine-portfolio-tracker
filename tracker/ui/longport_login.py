@@ -4,7 +4,8 @@ SDK 的 OAuthBuilder.build() 会持有 GIL 阻塞整个解释器, 不能在 UI �
 因此授权放在独立子进程 (python -m tracker.longport_oauth) 中:
   - 启动: subprocess.Popen, 子进程先写状态文件 waiting (含授权 URL), 授权完成写 ok
   - 轮询: 每次 rerun 读 var/longport_oauth_state.json 渲染对应界面
-  - token 由 SDK 持久化到 ~/.longport/openapi/tokens/<client_id> 并自动刷新
+  - token 由 SDK 缓存到自己的目录 (新 longbridge: ~/.longbridge/openapi/tokens;
+    旧 longport: ~/.longport/openapi/tokens) 并自动刷新
 """
 
 from __future__ import annotations
@@ -85,7 +86,7 @@ def render_login_section(key_prefix: str = "lp") -> None:
     # 避免用户误以为登录失败而重复授权
     if st.session_state.get("lp_oauth_view") == "ok" and status != "ok":
         st.success(
-            "长桥已登录。token 缓存于 ~/.longport/openapi/tokens/ (SDK 自动刷新)。",
+            "长桥已登录。token 由 SDK 缓存并自动刷新。",
             icon=":material/check_circle:",
         )
         if st.button(
@@ -99,7 +100,7 @@ def render_login_section(key_prefix: str = "lp") -> None:
     if status == "ok":
         st.session_state["lp_oauth_view"] = "ok"
         st.success(
-            "长桥已登录。token 缓存于 ~/.longport/openapi/tokens/ (SDK 自动刷新)。",
+            "长桥已登录。token 由 SDK 缓存并自动刷新。",
             icon=":material/check_circle:",
         )
         proc = st.session_state.pop("lp_oauth_proc", None)

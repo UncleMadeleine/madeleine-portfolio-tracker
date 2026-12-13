@@ -554,6 +554,7 @@ tracker/
 ├── fundamentals.py     基本面取数门面（每股净资产/总市值, 6h 磁盘缓存）— PB/市值提醒数据源
 ├── mcap.py             历史市值序列（A股东财历史总市值 / 全球历史股本×收盘价 / 当前市值近似; 市值对比用）
 ├── ibkr.py             IBKR 行情接入 + 持仓读取（可选依赖 ib_async，失败静默回退）
+├── ibkr_client_ids.py  IBKR clientId 跨进程槽位分配（warm / UI / CLI 同时连接不抢 17）
 ├── longport.py         长桥行情/历史/持仓接入（可选依赖 longport，失败静默回退）
 ├── eodhd.py            EODHD BYOK 接入（token 自备; 行情/历史源, 配置与自检, 失败静默回退）
 ├── longport_oauth.py   长桥 OAuth 授权子进程（独立进程运行, 状态写 var/longport_oauth_state.json）

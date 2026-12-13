@@ -224,7 +224,8 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   - 模板随包分发 `tracker/templates/longport.example.json`; `tracker init` 生成数据目录下的真实配置
   - `auth: oauth` (推荐): 填入 OAuth 客户端注册返回的 `client_id` (注册命令见模板),
     然后 `tracker longport-login` 或 UI 导入页「长桥账户」标签登录; token 由 SDK
-    缓存于 ~/.longport/openapi/tokens/<client_id> 并自动刷新
+    缓存于 ~/.longbridge/openapi/tokens/<client_id> 并自动刷新 (新 longbridge SDK,
+    与 longbridge CLI 共享); 旧 longport SDK 使用 ~/.longport/openapi/tokens/<client_id>
   - `auth: apikey`: 开发者中心 User Center 的 app_key/app_secret/access_token (90 天过期)
   - UI 登录引导在独立子进程运行 (SDK OAuth build 会冻结嵌入它的解释器), 状态文件
     <数据目录>/var/longport_oauth_state.json, 事件流: starting → waiting(含授权 URL) → ok/error
@@ -466,8 +467,8 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
 - 非美股行情普遍延迟 15-30 分钟, 免费数据源无 SLA; 加密货币 Binance 为实时数据。
 - 行情/汇率失败时会打印 `⚠ 问题` 或 JSON 里 `issues`/`missing`, 属正常降级, 不是 bug。
 - A股默认走 akshare (无需 `--akshare`); `--akshare` 开关现在仅影响港股数据源顺序。
-- 长桥 (LongPort): `pip install longport` 为可选依赖; 未安装/未配置时 `--longport` 与 `import longport`
-  报可读错误并回退默认数据源。UI 登录引导页在「导入」页长桥标签, 状态经 var/longport_oauth_state.json。
+- 长桥 (LongBridge): `pip install longbridge` 为可选依赖 (旧 `longport` SDK 自动回退); 未安装/未配置时 `--longport` 与 `import longport`
+  报可读错误并回退默认数据源。新 SDK 与 longbridge CLI 共享 `~/.longbridge/openapi/tokens/<client_id>` 登录态。UI 登录引导页在「导入」页长桥标签, 状态经 var/longport_oauth_state.json。
   授权子进程会独占 longport.json 的 callback_port (默认 60355), 同一端口只能跑一个登录流程。
 - EODHD: BYOK 付费源, 免费套餐 20 次/天; `quotes=primary` 走批量但每个代码仍算 1 次调用
   (自选多时注意额度), `fundamentals=primary` 也逐代码消耗调用。LSE `.L/.AL` 默认按便士 ÷100;

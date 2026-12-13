@@ -6,7 +6,8 @@
 状态协议: 全程写 JSON 状态文件 var/longport_oauth_state.json,
   {"status": "waiting"|"ok"|"error", "url": ..., "message": ..., "ts": ...}
 UI 侧 (longport_login.py) 用 subprocess.Popen 启动本模块, 轮询状态文件渲染。
-token 由 SDK 持久化到 ~/.longport/openapi/tokens/<client_id> 并自动刷新。
+token 由 SDK 持久化到 ~/.longbridge/openapi/tokens/<client_id> (新 SDK)
+或 ~/.longport/openapi/tokens/<client_id> (旧 SDK) 并自动刷新。
 """
 
 from __future__ import annotations

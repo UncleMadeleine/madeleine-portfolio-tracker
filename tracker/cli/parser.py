@@ -948,7 +948,8 @@ def _add_longport_login_parser(sub: argparse.ArgumentParser) -> None:
         help="发起长桥 OAuth 登录 (浏览器授权, token 自动缓存与刷新)",
         epilog=(
             "前置: longport.json 已配置有效 client_id (OAuth 客户端注册见 longport.example.json)。\n"
-            "授权成功后 token 缓存于 ~/.longport/openapi/tokens/<client_id>, 自动刷新,\n"
+            "授权成功后 token 缓存于 ~/.longbridge/openapi/tokens/<client_id> (新 SDK),\n"
+            "旧 longport SDK 环境使用 ~/.longport/openapi/tokens/<client_id>, 自动刷新,\n"
             "之后 import longport / --longport 行情即可用, 无需重复登录。"
         ),
     )

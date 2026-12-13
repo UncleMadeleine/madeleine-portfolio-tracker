@@ -1,7 +1,8 @@
 """longport-login 子命令: 终端发起长桥 OAuth 登录.
 
 打印授权链接 → 用户在浏览器登录长桥并授权 → SDK 本地回调接收 code →
-token 持久化到 ~/.longport/openapi/tokens/<client_id> (自动刷新)。
+token 持久化到 ~/.longbridge/openapi/tokens/<client_id> (新 SDK)
+或 ~/.longport/openapi/tokens/<client_id> (旧 SDK), 自动刷新。
 """
 
 from __future__ import annotations
@@ -113,8 +114,7 @@ def cmd_longport_login(args) -> None:
         )
         return
     try:
-        import longport.openapi as api
-
+        api = longport._sdk()
         port = cfg.get("callback_port")
         builder = (
             api.OAuthBuilder(client_id, int(port))

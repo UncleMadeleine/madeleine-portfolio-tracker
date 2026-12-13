@@ -929,7 +929,7 @@ leader 退出后自动接管），避免两个进程重复刷新同一批代码�
 - A股/港股历史 K 线为前复权（qfq）口径，回填曲线在历史日期的市值/盈亏与当时实际值可能有差异（最新一天一致）；分红/拆股较多的标的历史段仅供看趋势
 - IBKR 行情需本机运行 IB Gateway 且 API 已启用；A股/港股/B股数据若无市场数据订阅，`reqTickers` 可能返回空值，自动回退 Yahoo/akshare
 - IBKR A股经沪深港通通道：沪 `SEHKNTL` / 科创 `SEHKSTAR` / 深 `SEHKSZSE`，计价 CNH；若你的账户显示不同交易所代码，在 `ibkr.json` 的 `exchanges` 中修改对应键（`CN_SH` / `CN_STAR` / `CN_SZ`）；B股合约根据 IBKR 返回的 `SHSE/USD` 或 `SZSE/HKD` 自动识别
-- 长桥行情/持仓需 `pip install longport` 并完成登录；未安装/未配置时 `--longport` 与 `import longport` 报可读错误并回退默认数据源
+- 长桥行情/持仓需 `pip install longbridge`（优先）或 `pip install longport`（旧 SDK 回退）并完成登录；新 SDK 与 `longbridge` CLI 共享 `~/.longbridge/openapi/tokens/<client_id>`，无需重复授权。未安装/未配置时 `--longport` 与 `import longport` 报可读错误并回退默认数据源
 - EODHD 为 BYOK 付费源：免费套餐 20 次/天；`quotes=primary`/`fundamentals=primary` 都会逐代码消耗调用次数（自选 600+ 时注意额度）；EODHD 行情本身不返回名称/币种/PB/总市值（PB/市值需 `fundamentals` 角色，行情币种用 `currency_overrides` 覆盖例外）；LSE 便士口径可用 `lse_pence` / `lse_gbp_symbols` 调整
 - 数据健康只观测**真实回源**（缓存命中不记录）：窗口内无记录只说明这段时间没打上游，不代表数据新鲜；「组合覆盖」以磁盘缓存为准，从未打开过的自选不会因缺缓存报警（持仓缺行情/持仓缺K线会）。`doctor --probe` 是主动联网，单次失败可能只是限流，需结合窗口成功率看趋势；健康事件保留 7 天/最多 2 万条，`cache clear` 不会删除它。只读数据目录/不希望落盘观测时设 `TRACKER_HEALTH_DISABLE=1` 关闭记录
 

@@ -114,7 +114,8 @@ def test_build_config_oauth_without_token_fails_fast(tmp_path, monkeypatch):
 
 def test_build_config_oauth_uses_cached_token(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    token = tmp_path / ".longport" / "openapi" / "tokens" / "cid-123"
+    monkeypatch.setattr(lp, "sdk_package_name", lambda: "longbridge")
+    token = tmp_path / ".longbridge" / "openapi" / "tokens" / "cid-123"
     token.parent.mkdir(parents=True)
     token.write_text("{}", encoding="utf-8")
     real = tmp_path / "longport.json"
@@ -129,6 +130,62 @@ def test_build_config_oauth_uses_cached_token(tmp_path, monkeypatch):
         ),
     )
     assert lp.build_config(lp.load_config(real)) == ("cfg", "oauth-token")
+
+
+def test_oauth_token_cached_accepts_longbridge_cli_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(lp, "sdk_package_name", lambda: "longbridge")
+    token = tmp_path / ".longbridge" / "openapi" / "tokens" / "cid-123"
+    token.parent.mkdir(parents=True)
+    token.write_text("{}", encoding="utf-8")
+
+    assert lp.oauth_token_cached("cid-123") is True
+
+
+def test_oauth_token_cached_ignores_legacy_longport_token(tmp_path, monkeypatch):
+    # 不复用旧 longport SDK 的 token: 新 SDK 需自己走一次授权
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(lp, "sdk_package_name", lambda: "longbridge")
+    old = tmp_path / ".longport" / "openapi" / "tokens" / "cid-123"
+    old.parent.mkdir(parents=True)
+    old.write_text("{}", encoding="utf-8")
+
+    assert lp.oauth_token_cached("cid-123") is False
+
+
+def test_oauth_token_cached_uses_longport_path_on_legacy_sdk(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(lp, "sdk_package_name", lambda: "longport")
+    old = tmp_path / ".longport" / "openapi" / "tokens" / "cid-123"
+    old.parent.mkdir(parents=True)
+    old.write_text("{}", encoding="utf-8")
+
+    assert lp.oauth_token_cached("cid-123") is True
+
+
+def test_oauth_login_does_not_link_legacy_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    old = tmp_path / ".longport" / "openapi" / "tokens" / "cid-123"
+    old.parent.mkdir(parents=True)
+    old.write_text("{}", encoding="utf-8")
+
+    class Builder:
+        def __init__(self, client_id, port):
+            self.client_id = client_id
+            self.port = port
+
+        def build(self, on_open_url):
+            return "oauth-token"
+
+    fake_sdk = SimpleNamespace(
+        __name__="longbridge.openapi",
+        OAuthBuilder=Builder,
+    )
+    monkeypatch.setattr(lp, "_sdk", lambda: fake_sdk)
+    monkeypatch.setattr(lp, "sdk_package_name", lambda: "longbridge")
+
+    assert lp.oauth_login({"client_id": "cid-123", "callback_port": 60355}) == "oauth-token"
+    assert not (tmp_path / ".longbridge" / "openapi" / "tokens" / "cid-123").exists()
 
 
 def test_build_config_unknown_auth(tmp_path):

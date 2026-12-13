@@ -166,8 +166,9 @@ def _fetch_lp_month_events(
             reporter.step(f"{market}/{category} {month_start:%Y-%m}")
         return [], None
     try:
-        from longport.openapi import CalendarCategory
+        from .longport import _sdk
 
+        CalendarCategory = _sdk().CalendarCategory
         api = _lp_config_builder(cfg)
     except Exception as e:  # noqa: BLE001 - 统一转错误信息
         if reporter is not None:
@@ -208,11 +209,9 @@ def _fetch_lp_month_events(
 
 def _lp_config_builder(cfg: dict | None):
     """构造 LongPort CalendarContext (借用 tracker.longport 的 config 凭据链)."""
-    from .longport import build_config
+    from .longport import _sdk, build_config
 
-    from longport.openapi import CalendarContext
-
-    return CalendarContext(build_config(cfg))
+    return _sdk().CalendarContext(build_config(cfg))
 
 
 def _fetch_longport_events(

@@ -46,6 +46,9 @@ ibkr = [
 longport = [
     "longport>=4.3.0",
 ]
+longbridge = [
+    "longbridge>=4.3.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-timeout>=2.4.0",
@@ -56,7 +59,7 @@ dev = [
 ]
 # 全部功能 (源码树开发环境等价于 requirements.txt)
 all = [
-    "madeleine-tracker[ui,ibkr,longport]",
+    "madeleine-tracker[ui,ibkr,longbridge,longport]",
 ]
 
 [project.scripts]

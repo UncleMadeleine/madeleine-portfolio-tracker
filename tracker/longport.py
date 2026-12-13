@@ -14,7 +14,8 @@ TTM 股息率: ``fetch_dividend_yields`` 走 calc_indexes(DividendRatioTtm),
 认证两种方式 (配置文件 longport.json, 数据目录下; 模板 longport.example.json
 随包分发在 tracker/templates/):
   - oauth: OAuthBuilder 浏览器授权, token 由 SDK 持久化在
-    ~/.longport/openapi/tokens/<client_id> 并自动刷新 (推荐, UI 登录引导走此路径)
+    ~/.longbridge/openapi/tokens/<client_id> (新 longbridge SDK) 或
+    ~/.longport/openapi/tokens/<client_id> (旧 longport SDK), 并自动刷新
   - apikey: 开发者中心 User Center 的 app_key/app_secret/access_token (HMAC 由 SDK 处理)
 
 代码映射 (内部 Yahoo 规范 ↔ 长桥 ticker.region):
@@ -95,13 +96,45 @@ def reset() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _sdk():
-    try:
-        import longport.openapi as api
+_SDK_PACKAGE: str | None = None
 
-        return api
-    except ImportError as e:
-        raise RuntimeError("未安装 longport (pip install longport)") from e
+
+def _sdk():
+    """优先加载改名后的 longbridge SDK, 旧环境回退 longport.
+
+    两个包共享同一套 OpenAPI 接口, 但 OAuth token 目录不同:
+    longbridge -> ~/.longbridge/openapi/tokens, longport -> ~/.longport/openapi/tokens。
+    """
+    global _SDK_PACKAGE
+    try:
+        import longbridge.openapi as api
+
+        _SDK_PACKAGE = "longbridge"
+    except ImportError:
+        try:
+            import longport.openapi as api
+
+            _SDK_PACKAGE = "longport"
+        except ImportError as e:
+            raise RuntimeError(
+                "未安装 longbridge/longport (pip install longbridge)"
+            ) from e
+    # 两个包导出的原生模块都叫 openapi, 仅看 __name__ 无法区分。
+    try:
+        setattr(api, "__madeleine_sdk_package__", _SDK_PACKAGE)
+    except (AttributeError, TypeError):
+        pass
+    return api
+
+
+def sdk_package_name() -> str:
+    """当前选中 SDK 的发行包名 (longbridge/longport)."""
+    api = _sdk()
+    return str(
+        getattr(api, "__madeleine_sdk_package__", None)
+        or _SDK_PACKAGE
+        or ("longbridge" if api.__name__.startswith("longbridge") else "longport")
+    )
 
 
 def _language(api, cfg: dict):
@@ -168,18 +201,27 @@ def build_config(cfg: dict | None = None):
     return api.Config.from_oauth(oauth, **kwargs)
 
 
+def _oauth_token_path(client_id: str) -> Path:
+    """当前选中 SDK 的 token 路径 (longbridge / longport 各用各的目录)."""
+    cid = str(client_id or "").strip()
+    root = Path.home()
+    if sdk_package_name() == "longbridge":
+        return root / ".longbridge" / "openapi" / "tokens" / cid
+    return root / ".longport" / "openapi" / "tokens" / cid
+
+
 def oauth_token_cached(client_id: str) -> bool:
-    """SDK 是否已有该 client_id 的本地 token 缓存 (OAuth 已授权)."""
+    """当前 SDK 是否已有该 client_id 的本地 token 缓存 (OAuth 已授权)."""
     cid = str(client_id or "").strip()
     if not cid:
         return False
-    return (Path.home() / ".longport" / "openapi" / "tokens" / cid).exists()
+    return _oauth_token_path(cid).exists()
 
 
 def oauth_login(cfg: dict | None = None, on_open_url=None):
     """OAuth 登录: token 已缓存则直接复用 (不弹浏览器), 否则启动授权流并阻塞.
 
-    SDK 在 ~/.longport/openapi/tokens/<client_id> 缓存 token 并自动刷新。
+    token 由当前 SDK 缓存到自己的目录并自动刷新; 不复用另一套 SDK 的 token。
     on_open_url: 可选回调 (url), 替代默认打印行为 (CLI --json 用它截获 URL)。
     """
     api = _sdk()
@@ -478,9 +520,7 @@ def _calc_index_longport(
     if not symbols_lp:
         return {}
     try:
-        from longport.openapi import CalcIndex
-
-        index = getattr(CalcIndex, index_name)
+        index = getattr(_sdk().CalcIndex, index_name)
         resp = _ctx_call(
             lambda c, syms: c.calc_indexes(syms, [index]),
             list(symbols_lp),

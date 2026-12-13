@@ -649,14 +649,14 @@ tests/                  单元测试（离线, mock）
   测试用例、搜索结果、导入产出的代码均符合该规范。
 - **长桥与 IBKR 同开时**：默认顺序为 IBKR → 长桥（IBKR 命中的代码优先，长桥补未命中项）；历史同理。可在设置页把长桥拖到 IBKR 前面改变优先级
 - **IBKR 历史K线按 ≤365 天窗口分块拼接**（IBKR 单次日K请求上限 365 D，超限拒单）：60 个月（5 年）区间在 IBKR 源同样可用；标的上市晚于区间起点时连续空窗即停，任一分块失败该代码整体回退默认源（不返回半截区间）
-- 汇率：CFETS 一次拿全 XXX/CNY；直对/逆对/USD 桥接兜底
+- 汇率：CFETS 一次拿全 XXX/CNY；直对/逆对/USD 桥接兜底。启用 IBKR 且已订阅外汇行情时先走 IBKR（IBKR 无在岸 CNY，按离岸 CNH 近似，直盘→反向→经 USD 交叉回退）
 - A股/港股实时行情（akshare 源）走东财 push2 **单代码**接口（`.SS`=市场段 1、`.SZ`/`.BJ`=0、`.HK`=116+5位码），一个请求拿齐 最新价/昨收/涨跌幅/名称/总市值/市净率，实测 0.4-0.8s；不用 akshare 全市场 spot（内部分 60 页拉全 A 股、页间 sleep，单次 42-102s，秒级超时必然失败——改之前「A股 akshare 优先 / 港股 akshare 兜底」实际从未生效）。单代码接口还比全市场表多给港股的总市值/市净率（全市场 spot 最终列丢了这两列），港股 PB/市值阈值提醒因此有了东财实时口径；带 5s 进程内缓存 + per-key 单飞 + 失败 15s 占位。**东财 push2 域名整段不可达时**（实测 curl 52 Empty reply，而新浪/腾讯正常），A股/港股自动回落 `akshare_sina` 源（新浪 `hq.sinajs.cn` 单代码，沪深+港股，北交所除外）；失败原因（`RemoteDisconnected`/超时/`data=null`）会带进健康记录，不再只显示「akshare 行情不可用」
 - `--akshare` 开关仅影响港股数据源顺序（A股域默认 akshare 优先，也可在设置页拖动）；设置页已改为直接拖动排序，
   旧 `"prefer_akshare": true` 仍作为未配置 `source_order` 时的默认链兼容偏好
 - 加密货币域默认链 Binance → Gate.io → Hyperliquid(USD系) → yfinance；可直接在设置页拖动排序，
   也可用 `settings.json` `"crypto_source": "auto|binance|gate|hyperliquid|yfinance"`
   或子命令 `--crypto-source <值>` 作为临时前置偏好（Hyperliquid 为永续合约价，与现货有基差，仅 USD 系计价代码）
-- IBKR 行情可选叠加于任何域（需订阅）；英股 GBp 便士报价自动换算为 GBP；汇率缓存 10 分钟，行情缓存 5 分钟
+- IBKR 行情可选叠加于任何域（需订阅）；英股 GBp 便士报价自动换算为 GBP；汇率缓存 10 分钟，行情缓存 5 分钟。IBKR 汇率需要 Client Portal 的 IDEALPRO 外汇行情订阅（延迟行情对外汇无效，未订阅会报 Error 10089）；IBKR 没有在岸 CNY，按离岸 CNH 近似，并按直盘→反向→经 USD 交叉回退；失败按「未订阅 10 分钟 / 无合约 6 小时」冷却后重试，不影响 CFETS/Yahoo 兜底
 - IBKR 连接参数**从配置文件读取**（不写死在代码里）：优先数据目录下的 `ibkr.json`，其次包内模板 `tracker/templates/ibkr.example.json` 兜底（`tracker init` 生成后修改），也可用环境变量 `IBKR_CONFIG=/path/to/xxx.json` 指定；交易所映射在同一文件（A股经沪深港通通道：沪 `SEHKNTL`、深 `SEHKSZSE`、科创 `SEHKSTAR`，计价 CNH；B股走 `SHSE`/`SZSE` 并配 `tradingClass`；模板 `exchanges` 键名与代码读取一致，删键即用内置默认路由）
 - IBKR 断开时自动静默回退下一级数据源，不影响页面运行；持仓同步见下方
 - 长桥 (LongPort) 可选行情/历史源：`settings.json` `"use_longport": true` 或子命令 `--longport` 启用；

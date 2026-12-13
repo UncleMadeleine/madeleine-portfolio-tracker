@@ -18,6 +18,7 @@ TTM 股息率: ``fetch_dividend_yields`` 走 generic tick 456
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -150,6 +151,9 @@ def reset() -> None:
                 pass
         # 连接已断开才释放 clientId 槽位, 让其它进程可立即接管。
         ibkr_client_ids.release()
+    # 重置连接/配置后不复用旧的汇率失败冷却: 用户可能刚订阅行情包或换了账户。
+    with _fx_fail_lock:
+        _fx_fail_until.clear()
 
 
 def has_connection() -> bool:
@@ -987,44 +991,160 @@ def get_history_ibkr(
     return results, first_err
 
 
+#: IBKR IDEALPRO 没有在岸 CNY, CNY 对只挂牌离岸 CNH (USD.CNH/CNH.HKD 等)。
+#: 组合展示按离岸价近似, 与 README「CFETS 中间价 vs CNH 细微差异」口径一致。
+_FX_ALIASES = {"CNY": "CNH"}
+#: 错误码: 200=合约不存在; 10089/354=行情未订阅; 162/10167/10168=数据包未订阅。
+_FX_NO_CONTRACT_CODES = frozenset({200})
+_FX_NO_DATA_CODES = frozenset({162, 354, 10089, 10167, 10168})
+#: 失败冷却: 未订阅/无行情 10 分钟, 合约不存在 6 小时 (IDEALPRO 合约表基本静态)。
+#: 没有冷却时, 每次页面渲染/保温轮询都会把每个币种重打一遍; 实测未订阅账户
+#: 单对白等 0.3~3.9s 才回退 CFETS/Yahoo。
+_FX_NO_DATA_TTL = 600.0
+_FX_NO_CONTRACT_TTL = 6 * 3600.0
+#: (src, dst) -> (冷却截止时间, 失败原因)
+_fx_fail_until: dict[tuple[str, str], tuple[float, str]] = {}
+_fx_fail_lock = threading.Lock()
+
+
+def _fx_currency(code: str) -> str:
+    c = (code or "").strip().upper()
+    return _FX_ALIASES.get(c, c)
+
+
+def _fx_price(t) -> float | None:
+    """ticker → 正价格: 现价 → 最新价 → 收盘价 → 买一卖一中价."""
+    try:
+        price = _f(t.marketPrice())
+    except Exception:  # noqa: BLE001 - SDK 版本差异/未就绪时方法可能抛错
+        price = None
+    if price is None or price <= 0:
+        price = _f(getattr(t, "last", None))
+    if price is None or price <= 0:
+        price = _f(getattr(t, "close", None))
+    if price is None or price <= 0:
+        bid = _f(getattr(t, "bid", None))
+        ask = _f(getattr(t, "ask", None))
+        if bid is not None and ask is not None and bid > 0 and ask > 0:
+            price = (bid + ask) / 2
+    return price if price is not None and price > 0 else None
+
+
+def _fx_quote(ib, m, sym: str, cur: str) -> tuple[float | None, str | None, str]:
+    """sym→cur 即期汇率: 先直盘 sym.cur, 再反向 cur.sym 取倒数.
+
+    返回 ``(rate, reason, status)``, status ∈ {ok, no_contract, no_data, error}。
+    IDEALPRO 各货币对的挂牌方向是固定的 (有 USD.CNH 没有 CNH.USD), 只拼直盘
+    会让一半口径 (CNY→USD、HKD→USD 等) 永远报「无合约」。
+    """
+    reasons: list[tuple[str, str]] = []
+    for base, quote, invert in ((sym, cur, False), (cur, sym, True)):
+        codes: list[int] = []
+
+        def _on_error(
+            reqId, errorCode, errorString, contract, _sink=codes, _b=base, _q=quote
+        ):
+            try:
+                code = int(errorCode)
+            except (TypeError, ValueError):
+                return
+            if code not in _FX_NO_CONTRACT_CODES and code not in _FX_NO_DATA_CODES:
+                return
+            # 多线程可能共用一条连接: 只收本货币对的错误, 避免把别的请求的
+            # 「未订阅」记到当前币种头上。
+            if contract is not None:
+                c_sym = str(getattr(contract, "symbol", "")).upper()
+                c_cur = str(getattr(contract, "currency", "")).upper()
+                if (c_sym, c_cur) != (_b, _q):
+                    return
+            _sink.append(code)
+
+        ib.errorEvent += _on_error
+        try:
+            c = m.Contract()
+            c.symbol = base
+            c.secType = "CASH"
+            c.exchange = "IDEALPRO"
+            c.currency = quote
+            qualified = ib.qualifyContracts(c) or []
+            contract = next((q for q in qualified if q is not None), None)
+            if contract is None:
+                if _FX_NO_DATA_CODES.intersection(codes):
+                    reasons.append(("no_data", "未订阅外汇行情包 (Error 10089)"))
+                else:
+                    reasons.append(("no_contract", f"无 {base}.{quote} 合约"))
+                continue
+            tickers = ib.reqTickers(contract)
+            price = _fx_price(tickers[0]) if tickers else None
+            if price is None:
+                if 10089 in codes:
+                    reasons.append(("no_data", "未订阅外汇行情包 (Error 10089)"))
+                elif _FX_NO_DATA_CODES.intersection(codes):
+                    reasons.append(("no_data", f"{base}.{quote} 行情未订阅"))
+                else:
+                    reasons.append(("no_data", f"{base}.{quote} 无行情数据"))
+                continue
+            return (1.0 / price if invert else price), None, "ok"
+        except Exception as e:  # noqa: BLE001 - 单方向失败仍可试另一方向
+            reasons.append(("error", f"FX 获取失败: {e}"))
+        finally:
+            ib.errorEvent -= _on_error
+    # 「未订阅」比某个方向没有合约更根本, 优先报它; 异常放最后 (可重试)。
+    for status in ("no_data", "no_contract", "error"):
+        for s, reason in reasons:
+            if s == status:
+                return None, reason, status
+    return None, "FX 价格无效", "no_data"
+
+
 def get_fx_rate_ibkr(
     src: str, dst: str, cfg: dict | None = None
 ) -> tuple[float | None, str | None]:
+    src = (src or "").strip().upper()
+    dst = (dst or "").strip().upper()
+    if not src or not dst:
+        return None, "币种为空"
     if src == dst:
         return 1.0, None
+    key = (src, dst)
+    with _fx_fail_lock:
+        hit = _fx_fail_until.get(key)
+    if hit is not None and time.time() < hit[0]:
+        return None, hit[1]
     cfg = cfg or load_config()
     ib = _get_client(cfg)
     if ib is None:
         reason = _unavailable[0] if _unavailable else "不可用"
         return None, reason
     m = _ib_module()
-    c = m.Contract()
-    c.symbol = src.upper()
-    c.secType = "CASH"
-    c.exchange = "IDEALPRO"
-    c.currency = dst.upper()
-    try:
-        qualified = ib.qualifyContracts(c)
-        if not qualified:
-            return None, "无法 qualify FX contract"
-        tickers = ib.reqTickers(qualified[0])
-        if not tickers:
-            return None, "无 FX ticker 数据"
-        t = tickers[0]
-        price = None
-        try:
-            price = _f(t.marketPrice())
-        except Exception:
-            pass
-        if price is None or price <= 0:
-            price = _f(getattr(t, "last", None))
-        if price is None or price <= 0:
-            price = _f(getattr(t, "close", None))
-        if price is None or price <= 0:
-            return None, "FX 价格无效"
-        return price, None
-    except Exception as e:
-        return None, f"FX 获取失败: {e}"
+    a, b = _fx_currency(src), _fx_currency(dst)
+    if a == b:
+        return 1.0, None
+    rate, reason, status = _fx_quote(ib, m, a, b)
+    if rate is None and status != "no_data" and a != "USD" and b != "USD":
+        # 交叉盘: 如 EUR/CNY = EUR/USD × USD/CNH (IDEALPRO 不挂牌所有直盘)。
+        r1, why1, st1 = _fx_quote(ib, m, a, "USD")
+        r2, why2, st2 = _fx_quote(ib, m, "USD", b)
+        if r1 is not None and r2 is not None:
+            rate, reason, status = r1 * r2, None, "ok"
+        elif "no_data" in (st1, st2):
+            status = "no_data"
+            reason = why1 if st1 == "no_data" else why2
+        elif "no_contract" in (st1, st2):
+            status = "no_contract"
+            reason = f"{a}/{b} 及经 USD 交叉均无合约"
+    if rate is not None and math.isfinite(rate) and rate > 0:
+        return rate, None
+    if rate is not None:
+        reason, status = "FX 价格无效", "no_data"
+    reason = reason or "FX 不可用"
+    if status in ("no_data", "no_contract"):
+        ttl = _FX_NO_DATA_TTL if status == "no_data" else _FX_NO_CONTRACT_TTL
+        with _fx_fail_lock:
+            if len(_fx_fail_until) > 256:
+                _fx_fail_until.clear()
+            _fx_fail_until[key] = (time.time() + ttl, reason)
+    return None, reason
 
 
 def fetch_positions(cfg: dict | None = None) -> list:

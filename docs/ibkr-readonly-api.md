@@ -127,6 +127,16 @@ is not available"）判定。
    Canada 账户不允许通过 API 提交加拿大交易所订单——只读取数不受影响，
    但再次印证本项目不做交易的方向。
 
+### 汇率（CASH 合约）的两个坑
+
+- **必须订阅外汇行情**：`IDEALPRO` 即期报价/历史 K 线需要 Client Portal 的
+  **Forex / TOP / ALL** 行情包。`market_data_type=3`（延迟行情）对外汇无效；
+  未订阅时 `reqTickers` 返回全空并报 **Error 10089**，历史数据报 **Error 162**。
+- **没有在岸 CNY**：IBKR 只挂牌离岸 `USD.CNH` / `CNH.HKD` 等，且方向固定
+  （有 `USD.CNH`、没有 `CNH.USD`）。代码把 CNY 按 CNH 近似，并按直盘 →
+  反向 → 经 USD 交叉依次回退；失败会冷却（未订阅 10 分钟 / 无合约 6 小时）
+  后再试，不阻塞 CFETS/Yahoo 兜底。
+
 ---
 
 ## 四、参考（官方来源）

@@ -832,6 +832,120 @@ def test_get_fx_rate_ibkr_fallback(monkeypatch):
     assert abs(rate - 7.1) < 1e-9
 
 
+class _FxEvent:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        if handler in self.handlers:
+            self.handlers.remove(handler)
+        return self
+
+    def emit(self, code, contract):
+        for handler in list(self.handlers):
+            handler(0, code, f"error {code}", contract)
+
+
+class _FxContract:
+    def __init__(self):
+        self.symbol = ""
+        self.secType = ""
+        self.exchange = ""
+        self.currency = ""
+        self.localSymbol = ""
+
+
+class _FakeFxIB:
+    """按 (symbol, currency) 报价的假连接: 值为 None = qualify 成功但无行情."""
+
+    def __init__(self, books):
+        self.books = dict(books)
+        self.calls = []
+        self.errorEvent = _FxEvent()
+        self.disconnect = lambda: None
+
+    def qualifyContracts(self, c):
+        key = (c.symbol, c.currency)
+        self.calls.append(("qualify",) + key)
+        if key not in self.books:
+            self.errorEvent.emit(200, c)  # 与真实 Gateway 一致: 合约不存在
+            return [None]
+        q = _FxContract()
+        q.symbol, q.currency, q.secType, q.exchange = (
+            c.symbol,
+            c.currency,
+            "CASH",
+            "IDEALPRO",
+        )
+        return [q]
+
+    def reqTickers(self, c):
+        key = (c.symbol, c.currency)
+        self.calls.append(("tickers",) + key)
+        price = self.books.get(key)
+        if price is None:
+            self.errorEvent.emit(10089, c)  # 未订阅外汇行情包
+        return [FakeTicker(price=price)]
+
+
+@pytest.fixture()
+def fx_fail_cache(monkeypatch):
+    """每个用例独立的失败冷却表, 避免上一个用例的状态串味."""
+    monkeypatch.setattr(ibkr_mod, "_fx_fail_until", {})
+
+
+def _install_fx_ib(monkeypatch, books):
+    fake = _FakeFxIB(books)
+    monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: fake)
+    monkeypatch.setattr(
+        ibkr_mod, "_ib_module", lambda: types.SimpleNamespace(Contract=_FxContract)
+    )
+    return fake
+
+
+def test_fx_cny_maps_to_cnh_and_uses_inverse(monkeypatch, fx_fail_cache):
+    fake = _install_fx_ib(monkeypatch, {("USD", "CNH"): 7.2})
+    rate, reason = ibkr_mod.get_fx_rate_ibkr("CNY", "USD")
+    assert reason is None
+    assert rate == pytest.approx(1 / 7.2)
+    # IDEALPRO 没有 CNH.USD, 必须用 USD.CNH 的反向报价
+    assert ("qualify", "CNH", "USD") in fake.calls
+    assert ("tickers", "USD", "CNH") in fake.calls
+
+
+def test_fx_cross_via_usd(monkeypatch, fx_fail_cache):
+    _install_fx_ib(monkeypatch, {("EUR", "USD"): 1.1, ("USD", "CNH"): 7.2})
+    rate, reason = ibkr_mod.get_fx_rate_ibkr("EUR", "CNY")
+    assert reason is None
+    assert rate == pytest.approx(1.1 * 7.2)
+
+
+def test_fx_no_contract_reports_clear_reason(monkeypatch, fx_fail_cache):
+    # qualify 返回 [None] 时不能再去 reqTickers(None), 更不能抛 AttributeError
+    _install_fx_ib(monkeypatch, {})
+    rate, reason = ibkr_mod.get_fx_rate_ibkr("CNY", "USD")
+    assert rate is None
+    assert "无" in reason and "CNH.USD" in reason
+
+
+def test_fx_failure_cooldown_skips_repeated_requests(monkeypatch, fx_fail_cache):
+    fake = _install_fx_ib(monkeypatch, {("USD", "CNH"): None})
+    rate, reason = ibkr_mod.get_fx_rate_ibkr("CNY", "USD")
+    assert rate is None and "未订阅" in reason
+    calls = len(fake.calls)
+    # 冷却期内直接返回上次原因, 不再打 Gateway (未订阅时每对要白等数秒)
+    assert ibkr_mod.get_fx_rate_ibkr("CNY", "USD") == (rate, reason)
+    assert len(fake.calls) == calls
+    # reset 后允许立即重试 (用户可能刚订阅)
+    ibkr_mod.reset()
+    assert ibkr_mod.get_fx_rate_ibkr("CNY", "USD")[0] is None
+    assert len(fake.calls) > calls
+
+
 def test_ibkr_to_yahoo_b_shares_without_exchange():
     # SMART + 空 primaryExchange 是 IBKR 常见返回; B 股必须靠代码形态识别,
     # 否则沪 B 会被当成美股裸代码、深 B 会被当成港股

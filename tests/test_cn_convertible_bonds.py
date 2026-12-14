@@ -24,6 +24,50 @@ def test_cn_convertible_bond_symbol_detection():
     assert gs._cn_bond_sina_symbol(parse("830799.BJ")) is None
 
 
+def test_parsed_symbol_marks_cn_convertible_bond():
+    assert parse("110081.SS").is_cn_convertible_bond
+    assert parse("128136.SZ").is_cn_convertible_bond
+    assert not parse("600585.SS").is_cn_convertible_bond
+    assert not parse("200002.SZ").is_cn_convertible_bond
+    assert not parse("0700.HK").is_cn_convertible_bond
+
+
+def test_cn_provider_omits_yfinance_for_convertible_bond(monkeypatch):
+    from tracker.providers import cn_stocks as cn
+
+    monkeypatch.setattr(cn, "akshare_quote_available", lambda: True)
+    monkeypatch.setattr(cn, "quote_throttled", lambda: False)
+    provider = cn.CNStocksProvider()
+
+    bond_quotes = provider.quote_sources(parse("110081.SS"))
+    stock_quotes = provider.quote_sources(parse("600585.SS"))
+    assert gs._akshare_quote in bond_quotes
+    assert gs._sina_quote in bond_quotes
+    assert cn._yahoo_quote not in bond_quotes
+    assert cn._yahoo_quote in stock_quotes
+
+    bond_history = provider.history_sources(
+        parse("110081.SS"), "2026-01-01", "2026-01-31"
+    )
+    stock_history = provider.history_sources(
+        parse("600585.SS"), "2026-01-01", "2026-01-31"
+    )
+    assert len(bond_history) == 1
+    assert len(stock_history) == 2
+
+
+def test_longport_skips_convertible_bond(monkeypatch):
+    import tracker.longport as lp
+
+    assert not lp.can_access(parse("110081.SS"))
+    monkeypatch.setattr(lp, "_sdk", lambda: pytest.fail("不应初始化长桥 SDK"))
+    assert lp.get_quotes_longport([parse("110081.SS")]) == ({}, None)
+    assert (
+        lp.get_history_longport(parse("110081.SS"), "2026-01-01", "2026-01-31")
+        is None
+    )
+
+
 def test_sina_bond_quote_raw_field_mapping(monkeypatch):
     body = (
         "闻泰转债,86.200,84.734,85.499,86.580,85.200,85.494,85.543,"

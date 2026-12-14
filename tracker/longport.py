@@ -425,6 +425,19 @@ def _currency_for(yahoo: str) -> str:
         return "USD"
 
 
+def can_access(p) -> bool:
+    """长桥是否覆盖该代码 (行情/历史共用同一套域过滤).
+
+    crypto/index 无长桥合约; B 股/SG 无长桥柜台; 沪深可转债长桥也没有行情
+    与日K。混进批次会让长桥对非法代码整批报错, 拖丢同批其它代码。
+    """
+    if p.type in ("crypto", "index") or p.is_b_share or p.market is Market.SG:
+        return False
+    if p.is_cn_convertible_bond:
+        return False
+    return yahoo_to_longport(p.yahoo) is not None
+
+
 def get_quotes_longport(
     parsed: list, cfg: dict | None = None
 ) -> tuple[dict[str, Quote], str | None]:
@@ -436,20 +449,10 @@ def get_quotes_longport(
     mappable = [
         (p, yahoo_to_longport(p.yahoo))
         for p in parsed
-        # crypto/index 无长桥合约: BASE-QUOTE 会被映射成 BTC.USD.US 这类伪
-        # 代码塞进 c.quote, 长桥对批内非法代码整批报错时会拖丢同批所有
-        # 股票行情 (IBKR 侧用 _claims_global 做同样的域过滤)。
-        # B 股 (900xxx.SS / 200xxx.SZ) 长桥无柜台 (仅沪深港通 A 股), 混入同批
-        # 会让整批 quote 报错 → 同批所有股票行情作废; 排除后 B 股回落 akshare/yf
-        # 新加坡 (SGX) 同理: 长桥 OpenAPI 明确不提供 SG 实时行情 (仅 App/桌面
-        # 客户端可看), 把 D05.SI 等塞进 quote 批会拖丢同批港美 A 股行情。
-        if (
-            p.type not in ("crypto", "index")
-            and not p.is_b_share
-            and p.market is not Market.SG
-        )
+        # crypto/index/B股/SG/可转债的过滤收口在 can_access; 伪 ticker 或
+        # 无行情的代码混入同批会让长桥整批报错, 拖丢同批所有股票行情。
+        if can_access(p)
     ]
-    mappable = [(p, lp) for p, lp in mappable if lp]
     if not mappable:
         return {}, None
     quotes: dict[str, Quote] = {}
@@ -577,11 +580,7 @@ def fetch_dividend_yields(
         except ValueError:
             continue
         # 与 get_quotes_longport 相同的域过滤: 这些市场长桥没有/不适合取指标
-        if (
-            p.type in ("crypto", "index")
-            or p.is_b_share
-            or p.market is Market.SG
-        ):
+        if not can_access(p):
             continue
         lp = yahoo_to_longport(p.yahoo)
         if lp:
@@ -700,9 +699,9 @@ def get_history_longport(
 
     前复权 (ForwardAdjust) 与 yfinance 口径一致; 输出 date/open/high/low/close/volume 升序。
     """
-    # 与 get_quotes_longport 相同的域过滤: crypto/index/B 股/SG 没有长桥
-    # 历史柜台, 伪 ticker 只会浪费配额并把死连接重连一次 (最终仍回退)。
-    if p.type in ("crypto", "index") or p.is_b_share or p.market is Market.SG:
+    # 与 get_quotes_longport 相同的域过滤: crypto/index/B 股/SG/可转债没有
+    # 长桥历史柜台, 伪 ticker 只会浪费配额并把死连接重连一次 (最终仍回退)。
+    if not can_access(p):
         return None
     lp = yahoo_to_longport(p.yahoo)
     if lp is None:

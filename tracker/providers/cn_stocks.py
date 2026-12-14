@@ -36,8 +36,9 @@ class CNStocksProvider(Provider):
         if akshare_quote_available():
             funcs["akshare_em"] = _akshare_quote
         # Yahoo 限流熔断期间跳过 yfinance: 否则 600+ 只代码会各发一次
-        # 注定超时的请求, 既拖住保温又延长限流窗口。
-        if not quote_throttled():
+        # 注定超时的请求, 既拖住保温又延长限流窗口。可转债 yfinance 本身
+        # 不覆盖 (返回 delisted/无行情), 也直接跳过。
+        if not quote_throttled() and not p.is_cn_convertible_bond:
             funcs["yfinance"] = _yahoo_quote
         return ordered_sources(so.display_order("cn", "quote"), funcs)
 
@@ -52,8 +53,10 @@ class CNStocksProvider(Provider):
 
         funcs = {
             "akshare_em": lambda: _akshare_history(p, start_date, end_date),
-            "yfinance": lambda: _yahoo_history(p, start_date, end_date),
         }
+        # 可转债只能走东财新浪转债日K; yfinance 不覆盖, 不放进源链产生假失败。
+        if not p.is_cn_convertible_bond:
+            funcs["yfinance"] = lambda: _yahoo_history(p, start_date, end_date)
         return ordered_sources(so.display_order("cn", "history"), funcs)
 
     # 本域在东财 suggest 中对应的市场 (SecurityTypeName)

@@ -511,6 +511,87 @@ def test_history_cn_legacy_path_skips_ibkr(monkeypatch):
     assert ibkr_calls == []
 
 
+def test_cn_bond_quote_skips_longport_and_yfinance(monkeypatch):
+    _save_order(cn={"quote": ["longport", "yfinance", "akshare_em"]})
+    from tracker.providers import stock_akshare as ak
+
+    lp_calls: list[tuple] = []
+
+    def fake_lp(*args, **kwargs):
+        lp_calls.append((args, kwargs))
+        return {}, None
+
+    monkeypatch.setattr("tracker.longport.get_quotes_longport", fake_lp)
+    monkeypatch.setattr(
+        "tracker.providers.stock_yahoo._yahoo_quote",
+        lambda *a, **k: pytest.fail("可转债不应走 yfinance"),
+    )
+    monkeypatch.setattr(
+        "tracker.providers.stock_akshare._akshare_quote",
+        lambda p: Quote(
+            symbol=p.yahoo,
+            name="闻泰转债",
+            price=78.1,
+            prev_close=77.8,
+            change_pct=0.4,
+            currency="CNY",
+            source="akshare_em",
+        ),
+    )
+    monkeypatch.setattr(ak, "akshare_quote_available", lambda: True)
+    monkeypatch.setattr(orch.cache_mod, "get_cached", lambda *a, **k: {})
+    monkeypatch.setattr(orch.cache_mod, "set_cached", lambda *a, **k: None)
+
+    quotes, errors, _notes = orch.get_quotes(
+        ["110081.SS"], use_longport=True, refresh=True
+    )
+
+    assert quotes["110081.SS"].source == "akshare_em"
+    assert not errors
+    assert lp_calls == []
+
+
+def test_cn_bond_history_skips_longport_and_yfinance(monkeypatch):
+    _save_order(cn={"history": ["longport", "yfinance", "akshare_em"]})
+    df = pd.DataFrame(
+        [{"date": "2026-01-02", "open": 1, "high": 2, "low": 1, "close": 2}]
+    )
+    monkeypatch.setattr(
+        "tracker.longport.get_history_longport",
+        lambda *a, **k: pytest.fail("可转债不应走长桥"),
+    )
+    monkeypatch.setattr(
+        "tracker.providers.stock_yahoo._yahoo_history",
+        lambda *a, **k: pytest.fail("可转债不应走 yfinance"),
+    )
+    monkeypatch.setattr(
+        "tracker.providers.stock_akshare._akshare_history",
+        lambda *a, **k: df,
+    )
+
+    out = orch.get_history("110081.SS", months=1, use_longport=True)
+
+    assert out is df
+
+
+def test_quote_batch_error_hides_symbol_when_eastmoney_is_cooling():
+    from tracker.providers.orchestration import _quote_batch_error
+
+    errs = {"600585.SS": "600585.SS: akshare 行情不可用 (CN): ConnectionError"}
+    assert _quote_batch_error(
+        "akshare_em", errs, endpoint_available=lambda: False
+    ) == "东财行情连续失败, 已切换新浪 (akshare_sina)"
+    # 东财仍可用时保留单代码错误, 不掩盖 data=null 这类个股问题
+    assert (
+        _quote_batch_error("akshare_em", errs, endpoint_available=lambda: True)
+        == errs["600585.SS"]
+    )
+    assert (
+        _quote_batch_error("yfinance", errs, endpoint_available=lambda: False)
+        == errs["600585.SS"]
+    )
+
+
 # ---------------------------------------------------------------------------
 # 设置写入
 # ---------------------------------------------------------------------------

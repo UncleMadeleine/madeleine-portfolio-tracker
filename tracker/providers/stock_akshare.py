@@ -90,8 +90,9 @@ _ak_quote_errors: dict[str, tuple[float, str]] = {}
 #: 东财 push2 域名整段不可达时的进程级冷却: 连续 N 次网络失败后暂停回源,
 #: 让 CN/HK 行情直接走新浪, 避免每轮保温对同一批代码重复等 3-5s。
 #: 只统计网络/HTTP 失败; 200 + data=null (单只无效代码) 不算系统性故障。
-#: 10 分钟 > 5 分钟保温周期, 保证至少跳过一轮; 恢复探测最多延迟 10 分钟。
-_AK_QUOTE_THROTTLE_TTL = 600.0
+#: 30 分钟: 东财限流首次约 5 分钟恢复, 反复触发后可能 40 分钟以上; 探测
+#: 太频繁会延长限流窗口。新浪兜底仍能提供价格, 恢复延迟不影响数据可用性。
+_AK_QUOTE_THROTTLE_TTL = 1800.0
 _AK_QUOTE_THROTTLE_FAILS = 3
 _ak_quote_throttle_lock = threading.Lock()
 _ak_quote_fail_streak = 0
@@ -281,17 +282,13 @@ def _cn_bond_sina_symbol(p: ParsedSymbol) -> str | None:
 
     代码段: 沪市 110/111/113/118, 深市 12xxxx。北交所暂无转债。
     """
-    if p.market is not Market.CN:
+    if not p.is_cn_convertible_bond:
         return None
     code = p.ak_code or p.yahoo.split(".")[0]
-    if len(code) != 6 or not code.isdigit():
-        return None
     suffix = p.yahoo.rsplit(".", 1)[-1].upper()
-    if suffix in ("SS", "SH") and code[:3] in ("110", "111", "113", "118"):
+    if suffix in ("SS", "SH"):
         return f"sh{code}"
-    if suffix == "SZ" and code[:2] == "12":
-        return f"sz{code}"
-    return None
+    return f"sz{code}"
 
 
 def _sina_symbol(p: ParsedSymbol) -> str | None:

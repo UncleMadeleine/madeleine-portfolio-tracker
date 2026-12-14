@@ -35,7 +35,17 @@ def _fetch_ordered_history(
     for source_id in order:
         if source_id == "ibkr" and (not use_ibkr or p.type != "global"):
             continue
-        if source_id == "longport" and not use_longport:
+        if source_id == "longport":
+            if not use_longport:
+                continue
+            from .. import longport as lp_mod
+
+            # 长桥不覆盖可转债/B股/SG 等; 在 health.span 之前跳过, 否则空
+            # 结果会被记成「无历史数据」假失败。
+            if not lp_mod.can_access(p):
+                continue
+        if source_id == "yfinance" and p.is_cn_convertible_bond:
+            # 沪深可转债 yfinance 不覆盖 (只有正股有数据)。
             continue
         if source_id == "eodhd":
             cfg = eodhd_mod.load_config()
@@ -161,12 +171,14 @@ def get_history(
         try:
             from .. import longport as lp_mod
 
-            with health.span("history", "longport", p.yahoo) as sp:
-                lp_hist = lp_mod.get_history_longport(p, start_date, end_date)
-                if lp_hist is not None:
-                    return lp_hist
-                sp.ok = False
-                sp.error = "无历史数据"
+            # 长桥不覆盖可转债/B股/SG 等, 直接落到默认 provider, 不记假失败。
+            if lp_mod.can_access(p):
+                with health.span("history", "longport", p.yahoo) as sp:
+                    lp_hist = lp_mod.get_history_longport(p, start_date, end_date)
+                    if lp_hist is not None:
+                        return lp_hist
+                    sp.ok = False
+                    sp.error = "无历史数据"
         except Exception as e:  # noqa: BLE001 - 长桥属可选增强
             import warnings
 

@@ -192,6 +192,15 @@ def _run_single_source(
     return out, errs
 
 
+def _quote_batch_error(
+    source_id: str, errs: dict[str, str], *, endpoint_available
+) -> str:
+    """批量行情失败时的健康记录文案 (避免把源级故障归咎于首个代码)."""
+    if source_id == "akshare_em" and not endpoint_available():
+        return "东财行情连续失败, 已切换新浪 (akshare_sina)"
+    return next(iter(errs.values()))
+
+
 def _run_optional_batch(
     source_id: str,
     plist: list[ParsedSymbol],
@@ -299,9 +308,14 @@ def _fetch_ordered_quotes(
         elif source_id == "longport":
             if not use_longport:
                 continue
+            # 长桥不支持的可转债/B股/SG 等不要进入批次: get_quotes_longport
+            # 内部虽然会过滤, 但全部被过滤时会返回空并被记成「无行情」失败。
+            targets = [p for p in pending if _longport_can_quote(p)]
+            if not targets:
+                continue
             _run_optional_batch(
                 "longport",
-                pending,
+                targets,
                 settle=_settle,
                 quote_count=lambda: len(quotes),
                 notes=notes,
@@ -339,8 +353,11 @@ def _fetch_ordered_quotes(
                 except Exception as e:  # noqa: BLE001 - 批量失败落到下一源
                     notes.append(f"yfinance 批量行情异常: {e} (已按顺序尝试下一源)")
             else:
+                # 可转债 yfinance 不覆盖 (delisted/无行情), 直接跳过避免假失败。
+                targets = [p for p in pending if not p.is_cn_convertible_bond]
+                if not targets:
+                    continue
                 with health.span("quote", "yfinance") as sp:
-                    targets = list(pending)
                     out, errs = _run_single_source(targets, _yahoo_quote)
                     last_err.update(errs)
                     _settle(out)
@@ -369,7 +386,14 @@ def _fetch_ordered_quotes(
                 _settle(out)
                 if errs and len(out) < len(targets):
                     sp.ok = False
-                    sp.error = next(iter(errs.values()))
+                    # 连续网络失败已触发源级冷却: 这是东财整体不可达, 不是
+                    # 某个代码的问题。健康记录不要再把第一条错误 (通常是
+                    # 批内第一个 CN 代码) 当成该代码的失败。
+                    sp.error = _quote_batch_error(
+                        source_id,
+                        errs,
+                        endpoint_available=akshare_quote_available,
+                    )
 
     for p in pending:
         errors[p.yahoo] = last_err.get(p.yahoo) or "所有数据源均未返回行情"
@@ -406,14 +430,10 @@ def _configured_quote_order(
 
 
 def _longport_can_quote(parsed: ParsedSymbol) -> bool:
-    """长桥是否真的能为该代码提供行情 (与 get_quotes_longport 能力过滤一致)."""
+    """长桥是否真的能为该代码提供行情/历史 (与 longport.can_access 一致)."""
     from .. import longport as lp_mod
 
-    return not (
-        parsed.is_b_share
-        or parsed.market is Market.SG
-        or lp_mod.yahoo_to_longport(parsed.yahoo) is None
-    )
+    return lp_mod.can_access(parsed)
 
 
 def _first_configured_quote_source(
@@ -448,6 +468,8 @@ def _first_configured_quote_source(
             ):
                 return "eodhd"
         elif source_id == "yfinance":
+            if parsed.is_cn_convertible_bond:
+                continue
             return "yfinance"
         elif source_id == "akshare_em":
             if parsed.type != "global" or parsed.market is Market.HK:
@@ -613,11 +635,12 @@ def get_quotes(
         quotes.update(batch)
         settled.update(batch)
 
-    if use_longport and legacy_prefetch:
+    longport_prefetch = [p for p in legacy_prefetch if _longport_can_quote(p)]
+    if use_longport and longport_prefetch:
         _emit("长桥批量行情")
         _run_optional_batch(
             "longport",
-            legacy_prefetch,
+            longport_prefetch,
             settle=_settle_prefetch,
             quote_count=lambda: len(quotes),
             notes=notes,

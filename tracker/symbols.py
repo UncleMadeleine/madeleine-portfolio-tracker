@@ -574,6 +574,19 @@ class ParsedSymbol:
             return self.yahoo.split(".")[0].lstrip("0").zfill(5)
         return None
 
+    @property
+    def is_cn_convertible_bond(self) -> bool:
+        """沪深可转债: yfinance/长桥不覆盖, 行情/历史只能走东财或新浪."""
+        if self.market is not Market.CN:
+            return False
+        code = self.ak_code or self.yahoo.split(".")[0]
+        if len(code) != 6 or not code.isdigit():
+            return False
+        suffix = self.yahoo.rsplit(".", 1)[-1].upper()
+        if suffix in ("SS", "SH") and code[:3] in ("110", "111", "113", "118"):
+            return True
+        return suffix == "SZ" and code[:2] == "12"
+
 
 def normalize(symbol: str) -> str:
     # 容忍 None / 数字等非字符串输入 (手改 JSON 时 symbol 可能写成 700):

@@ -815,6 +815,40 @@ def test_history_chunk_failure_falls_back(monkeypatch):
     assert reason and "AAPL" in reason and "pacing violation" in reason
 
 
+def test_history_timeout_trips_cooldown(monkeypatch):
+    """请求超时 (Gateway HMDS 半死): 同次调用立即收手, 冷却期内不再发请求."""
+
+    class HangingIB(FakeHistoryIB):
+        def __init__(self, listed):
+            super().__init__(listed)
+            self.attempts = 0
+
+        def reqHistoricalData(self, *a, **kw):
+            self.attempts += 1
+            raise TimeoutError()
+
+    fake = HangingIB(date.today() - timedelta(days=365 * 20))
+    monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: fake)
+    monkeypatch.setattr(ibkr_mod.time, "sleep", lambda s: None)
+    data, reason = ibkr_mod.get_history_ibkr(
+        [parse("AAPL"), parse("MSFT")], months=6, cfg={"exchanges": {}}
+    )
+    assert data == {}
+    assert reason and "AAPL" in reason and "超时" in reason
+    assert fake.attempts == 1, "超时后剩余代码不应再各等一轮块超时"
+    assert ibkr_mod.history_blocked()
+
+    # 冷却期内直接返回原因, 不再建立连接/发请求
+    data2, reason2 = ibkr_mod.get_history_ibkr(
+        [parse("AAPL")], months=6, cfg={"exchanges": {}}
+    )
+    assert data2 == {} and reason2
+    assert fake.attempts == 1
+
+    ibkr_mod.reset_history_fail()
+    assert ibkr_mod.history_blocked() is None
+
+
 def test_get_fx_rate_ibkr(monkeypatch):
     monkeypatch.setattr(
         ibkr_mod, "get_fx_rate_ibkr", lambda src, dst, cfg=None: (7.15, None)

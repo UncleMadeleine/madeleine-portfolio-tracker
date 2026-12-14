@@ -39,6 +39,16 @@ def _reset_yahoo_throttle():
 
 
 @pytest.fixture(autouse=True)
+def _reset_ibkr_history_fail():
+    """IBKR 历史K线超时熔断是进程级状态, 测试之间必须隔离."""
+    from tracker import ibkr as ibkr_mod
+
+    ibkr_mod.reset_history_fail()
+    yield
+    ibkr_mod.reset_history_fail()
+
+
+@pytest.fixture(autouse=True)
 def _no_network(monkeypatch, request):
     if "network" in request.keywords:  # 显式联调用例 (@pytest.mark.network) 放行
         return

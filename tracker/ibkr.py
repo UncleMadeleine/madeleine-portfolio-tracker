@@ -113,6 +113,12 @@ _no_data_until: float = 0.0
 _IBKR_MAX_HIST_DAYS = 365
 _IBKR_HIST_PAUSE = 0.2  # 块间退让 (s): IBKR 历史数据请求有频率限额
 _IBKR_HIST_EMPTY_GIVEUP = 2  # 连续空块: 放弃更早窗口 (标的上市晚于区间起点)
+# 历史K线超时熔断: Gateway 的 HMDS 数据农场连接可能半死 —— 实时行情(
+# reqTickers) 正常, 但 reqHistoricalData 发出去完全无响应, 只能等 22s 块超时
+# 后回落默认源; 5 年区间 × 6 块会把页面拖住 2 分钟以上。实测重启 IB Gateway
+# 后 ushmds 重新连上即恢复, 故超时一次后 TTL 内跳过整个 IBKR 历史阶段。
+_IBKR_HIST_FAIL_TTL = 300.0
+_hist_fail: tuple[float, str] | None = None  # (冷却截止, 原因)
 
 
 def load_config(path: str | Path | None = None) -> dict:
@@ -154,6 +160,7 @@ def reset() -> None:
     # 重置连接/配置后不复用旧的汇率失败冷却: 用户可能刚订阅行情包或换了账户。
     with _fx_fail_lock:
         _fx_fail_until.clear()
+    reset_history_fail()
 
 
 def has_connection() -> bool:
@@ -869,6 +876,35 @@ def ibkr_to_yahoo(
     return None
 
 
+def _is_hist_timeout(err: BaseException) -> bool:
+    """历史请求超时判定: ib_async 的 RequestTimeout 抛 TimeoutError."""
+    name = type(err).__name__.lower()
+    text = str(err).strip().lower()
+    return "timeout" in name or "timed out" in text or "timeout" in text
+
+
+def reset_history_fail() -> None:
+    """清空历史K线超时熔断 (设置页重连 / 测试隔离用)."""
+    global _hist_fail
+    _hist_fail = None
+
+
+def history_blocked() -> str | None:
+    """历史K线熔断期内返回原因 (不建立连接), 否则 None."""
+    hit = _hist_fail
+    if hit is None:
+        return None
+    if time.time() >= hit[0]:
+        reset_history_fail()
+        return None
+    return hit[1]
+
+
+def _trip_history_fail(reason: str) -> None:
+    global _hist_fail
+    _hist_fail = (time.time() + _IBKR_HIST_FAIL_TTL, reason)
+
+
 def _ibkr_daily_bars(ib, contract, start_d: date, end_d: date) -> list[dict]:
     """[start_d, end_d] 闭区间日K (dict 行, 按日期升序去重).
 
@@ -942,6 +978,9 @@ def get_history_ibkr(
     if not claimed:
         return {}, None
     cfg = cfg or load_config()
+    blocked = history_blocked()
+    if blocked is not None:
+        return {}, blocked
     ib = _get_client(cfg)
     if ib is None:
         reason = _unavailable[0] if _unavailable else "不可用"
@@ -987,6 +1026,15 @@ def get_history_ibkr(
             # 记录首个失败原因, 避免全部落空时调用方拿到空结果却无 reason 可感知
             if first_err is None:
                 first_err = f"{p.yahoo}: {str(e).strip() or type(e).__name__}"
+            if _is_hist_timeout(e):
+                # 超时几乎总是 Gateway 侧 HMDS 半死, 剩余代码也会各等 22s;
+                # 记冷却并立即收手, 让调用方马上回落默认源。
+                first_err = (
+                    f"{first_err}; IBKR 历史数据请求超时 (Gateway HMDS 可能异常, "
+                    "重启 IB Gateway 可恢复)"
+                )
+                _trip_history_fail(first_err)
+                break
             continue
     return results, first_err
 

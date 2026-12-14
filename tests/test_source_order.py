@@ -479,6 +479,38 @@ def test_history_ibkr_before_yfinance_is_used(monkeypatch):
     assert out is df_ib
 
 
+def test_history_cn_legacy_path_skips_ibkr(monkeypatch):
+    """CN 未配置 history 源链时走 legacy 分支, 但不能把 A 股交给 IBKR.
+
+    `get_history_ibkr` 内部 `_claims_global` 会跳过 A 股并返回空; 调用方若仍
+    进入 IBKR 分支, 就会凭空记一条「无历史数据」失败 (health/doctor 噪声)。
+    """
+    _save_order(**{"global": {"history": ["yfinance"]}})
+    df = pd.DataFrame(
+        [{"date": "2026-01-02", "open": 1, "high": 2, "low": 1, "close": 2}]
+    )
+    ibkr_calls: list[tuple] = []
+
+    def fake_ibkr(*args, **kwargs):
+        ibkr_calls.append((args, kwargs))
+        return {}, None
+
+    class _FakeCNProvider:
+        def fetch_history(self, *args, **kwargs):
+            return df
+
+    monkeypatch.setattr("tracker.ibkr.get_history_ibkr", fake_ibkr)
+    monkeypatch.setattr(
+        "tracker.providers.orchestration_history._route_provider",
+        lambda _p: _FakeCNProvider(),
+    )
+
+    out = orch.get_history("600519.SS", months=1, use_ibkr=True)
+
+    assert out is df
+    assert ibkr_calls == []
+
+
 # ---------------------------------------------------------------------------
 # 设置写入
 # ---------------------------------------------------------------------------

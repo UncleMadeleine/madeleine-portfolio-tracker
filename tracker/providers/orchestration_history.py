@@ -134,7 +134,10 @@ def get_history(
                 use_longport=use_longport,
                 prefer_akshare=prefer_akshare,
             )
-    if use_ibkr:
+    # IBKR 历史只覆盖全球域 (A股/北交所/crypto/index 由 _claims_global 拒绝)。
+    # 不先过滤会在 legacy 分支里对 CN 代码记一条「无历史数据」假失败; 上面的
+    # ordered 分支同样用 p.type != "global" 跳过。
+    if use_ibkr and p.type == "global":
         try:
             from .. import ibkr as ibkr_mod
 

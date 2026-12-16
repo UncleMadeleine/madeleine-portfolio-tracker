@@ -64,7 +64,7 @@ def _start_login() -> None:
 def _client_id_configured() -> bool:
     cfg = longport.load_config()
     cid = str(cfg.get("client_id") or "").strip()
-    return bool(cid) and "填入" not in cid
+    return bool(cid) and "填入" not in cid and "YOUR_" not in cid
 
 
 def render_login_section(key_prefix: str = "lp") -> None:
@@ -98,6 +98,9 @@ def render_login_section(key_prefix: str = "lp") -> None:
         return
 
     if status == "ok":
+        # 登录成功后清掉旧 QuoteContext/失败冷却: 授权前留下的 60s 不可用
+        # 缓存或过期上下文不能继续挡住取数页。
+        longport.reset()
         st.session_state["lp_oauth_view"] = "ok"
         st.success(
             "长桥已登录。token 由 SDK 缓存并自动刷新。",

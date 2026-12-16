@@ -83,8 +83,14 @@ def _ibkr_section(mode: str, on_saved) -> None:
         key="imp_ibkr_gw",
         help="对应 ibkr.json 的 mode; 「按配置」不覆盖配置文件",
     )
+    gw_mode = {"paper 模拟 (4002)": "paper", "live 实盘 (4001)": "live"}.get(gw)
+    # 切换 paper/live 后旧预览对应的是另一个账户: 直接丢弃, 避免直接用旧
+    # paper 持仓点击确认却以为导入的是 live (与钱包参数变化同口径)。
+    pending = st.session_state.get("imp_ibkr")
+    if pending and pending.get("mode") != gw_mode:
+        st.session_state.pop("imp_ibkr", None)
+        st.info("Gateway 模式已改变, 请重新点击「获取账户持仓」。")
     if st.button("获取账户持仓", icon=":material/sync:", key="imp_ibkr_fetch"):
-        gw_mode = {"paper 模拟 (4002)": "paper", "live 实盘 (4001)": "live"}.get(gw)
         with st.spinner("正在连接 IB Gateway..."):
             try:
                 rows, skipped = importer.collect_ibkr(mode=gw_mode)
@@ -92,7 +98,11 @@ def _ibkr_section(mode: str, on_saved) -> None:
                 st.session_state.pop("imp_ibkr", None)
                 st.error(f"{e} — 请确认 IB Gateway 已登录运行, 且 API 连接已启用。")
             else:
-                st.session_state["imp_ibkr"] = {"rows": rows, "skipped": skipped}
+                st.session_state["imp_ibkr"] = {
+                    "rows": rows,
+                    "skipped": skipped,
+                    "mode": gw_mode,
+                }
     _preview_and_confirm(
         "imp_ibkr",
         mode,

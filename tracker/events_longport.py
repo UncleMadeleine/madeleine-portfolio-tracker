@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from datetime import date, datetime, timedelta
 
 from . import cache as cache_mod
@@ -116,6 +117,58 @@ def _seg_rows(evs: list[dict], start: date, end: date) -> list[dict]:
     return [ev for ev in evs if _in_window(_pd_date(ev.get("date")), start, end)]
 
 
+def _finance_calendar_supports_offset(fn) -> bool:
+    """SDK 的 finance_calendar 是否支持按日 offset 翻页 (longbridge 5.x)."""
+    try:
+        return "offset" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _group_date_iso(group) -> str:
+    """CalendarDateGroup.date 归一成 YYYY-MM-DD (兼容点/斜杠分隔)."""
+    raw = str(getattr(group, "date", "") or "").strip()
+    return raw.replace(".", "-").replace("/", "-")
+
+
+def _group_count(group) -> int:
+    try:
+        return max(0, int(getattr(group, "count", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _append_month_events(
+    evs: list[dict],
+    infos,
+    category: str,
+    month_start: date,
+    month_end: date,
+    seen: set,
+) -> None:
+    for info in infos or []:
+        ev = normalize_longport_event(info, category)
+        if ev is None:
+            continue
+        try:
+            d = date.fromisoformat(ev["date"])
+        except ValueError:
+            continue
+        if not (month_start <= d <= month_end):
+            continue
+        key = (
+            ev["symbol"],
+            ev["date"],
+            ev["type"],
+            ev.get("note"),
+            ev.get("date_type"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        evs.append(ev)
+
+
 def _fetch_lp_month_events(
     market: str,
     category: str,
@@ -175,21 +228,57 @@ def _fetch_lp_month_events(
             reporter.step(f"{market}/{category} {month_start:%Y-%m}")
         return [], f"长桥日历不可用: {type(e).__name__}: {e}"[:200]
     evs: list[dict] = []
+    seen: set = set()
     cursor = month_start.isoformat()
     end_iso = month_end.isoformat()
+    calendar_call = getattr(api, "finance_calendar")
+    supports_offset = _finance_calendar_supports_offset(calendar_call)
     try:
         while cursor <= end_iso:
             cat = getattr(CalendarCategory, category)
             resp = api.finance_calendar(cat, cursor, end_iso, market)
             for group in getattr(resp, "list", []) or []:
-                for info in getattr(group, "infos", []) or []:
-                    ev = normalize_longport_event(info, category)
-                    if ev is not None and (
-                        month_start
-                        <= (date.fromisoformat(ev["date"]))
-                        <= month_end
-                    ):
-                        evs.append(ev)
+                infos = list(getattr(group, "infos", []) or [])
+                _append_month_events(
+                    evs, infos, category, month_start, month_end, seen
+                )
+                # 服务端按天分页: group.count 是该日总事件数, len(infos) 小于
+                # 它说明当天被截断 (财报/分红高峰日常见)。next_date 会跳过
+                # 截断日, 必须用 start=end=该日 + offset 把剩余事件补齐。
+                total = _group_count(group)
+                if not supports_offset or total <= len(infos):
+                    continue
+                day = _group_date_iso(group)
+                if not day:
+                    continue
+                got = len(infos)
+                while got < total:
+                    page = api.finance_calendar(
+                        cat, day, day, market, offset=got
+                    )
+                    page_infos: list = []
+                    page_total = total
+                    for pg in getattr(page, "list", []) or []:
+                        if _group_date_iso(pg) not in ("", day):
+                            continue
+                        part = list(getattr(pg, "infos", []) or [])
+                        page_infos.extend(part)
+                        page_total = max(page_total, _group_count(pg))
+                    if not page_infos:
+                        break
+                    _append_month_events(
+                        evs,
+                        page_infos,
+                        category,
+                        month_start,
+                        month_end,
+                        seen,
+                    )
+                    new_got = got + len(page_infos)
+                    if new_got <= got:
+                        break
+                    got = new_got
+                    total = max(total, page_total)
             prev = cursor
             cursor = str(getattr(resp, "next_date", "") or "").strip()
             # next_date 不前进时立即收尾: 服务端异常返回同一游标会死循环

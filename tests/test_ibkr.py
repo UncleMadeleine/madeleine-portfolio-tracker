@@ -1,4 +1,5 @@
 import json
+import time
 import types
 from datetime import date, timedelta
 
@@ -1269,3 +1270,254 @@ class TestIbkrFixes:
         assert ibkr_to_yahoo("CSPX.", "LSE", "", "GBX") == "CSPX.L"
         # 空格类别股不受影响
         assert ibkr_to_yahoo("BRK B", "SMART", "NYSE", "USD") == "BRK-B"
+
+
+class TestIbkrSessionFixes:
+    def test_fetch_positions_refreshes_via_req_positions(self, monkeypatch):
+        """长连接复用时必须重新 reqPositions, 不能返回建立连接时的旧缓存."""
+
+        class _C:
+            def __init__(self, sym):
+                self.symbol = sym
+                self.secType = "STK"
+
+        class _Pos:
+            def __init__(self, sym, sec_type="STK"):
+                self.contract = _C(sym)
+                self.contract.secType = sec_type
+
+        class _IB:
+            def __init__(self):
+                self.req_calls = 0
+                self.pos_calls = 0
+
+            def positions(self):
+                self.pos_calls += 1
+                return [_Pos("OLD")]
+
+            def reqPositions(self):
+                self.req_calls += 1
+                return [_Pos("NEW"), _Pos("CASH", sec_type="CASH")]
+
+        fake = _IB()
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: fake)
+        positions = ibkr_mod.fetch_positions({"exchanges": {}})
+        assert fake.req_calls == 1
+        assert fake.pos_calls == 0
+        assert [p.contract.symbol for p in positions] == ["NEW"]
+
+    def test_fetch_positions_falls_back_to_positions_cache(self, monkeypatch):
+        class _Pos:
+            contract = types.SimpleNamespace(symbol="AAPL", secType="STK")
+
+        class _IB:
+            def positions(self):
+                return [_Pos()]
+
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: _IB())
+        assert [p.contract.symbol for p in ibkr_mod.fetch_positions({"x": 1})] == [
+            "AAPL"
+        ]
+
+    def test_get_client_reconnects_on_mode_or_market_data_change(self, monkeypatch):
+        class _Event:
+            def __init__(self):
+                self.handlers = []
+
+            def __iadd__(self, h):
+                self.handlers.append(h)
+                return self
+
+            def __isub__(self, h):
+                if h in self.handlers:
+                    self.handlers.remove(h)
+                return self
+
+        class _IB:
+            instances = []
+
+            def __init__(self):
+                self.connected = False
+                self.disconnects = 0
+                self.host = ""
+                self.port = 0
+                self.req_market_type = None
+                self.RequestTimeout = None
+                self.errorEvent = _Event()
+                self.__class__.instances.append(self)
+
+            def connect(self, host, port, clientId, **kwargs):
+                self.host = host
+                self.port = port
+                self.connected = True
+
+            def isConnected(self):
+                return self.connected
+
+            def disconnect(self):
+                self.disconnects += 1
+                self.connected = False
+
+            def reqMarketDataType(self, kind):
+                self.req_market_type = kind
+
+        fake_mod = types.SimpleNamespace(IB=_IB, StartupFetchNONE=0)
+        monkeypatch.setattr(ibkr_mod, "_ib_module", lambda: fake_mod)
+        monkeypatch.setattr(ibkr_mod, "_client", None)
+        monkeypatch.setattr(ibkr_mod, "_client_target", None)
+        monkeypatch.setattr(ibkr_mod, "_unavailable", None)
+        monkeypatch.setattr(
+            ibkr_mod.ibkr_client_ids, "acquire", lambda base, exclude=(): base
+        )
+        monkeypatch.setattr(ibkr_mod.ibkr_client_ids, "release", lambda *a: None)
+        base = {
+            "host": "127.0.0.1",
+            "client_id": 17,
+            "connect_timeout": 1,
+            "market_data_type": 3,
+            "mode": "paper",
+        }
+        ib1 = ibkr_mod._get_client(dict(base))
+        assert ib1 is _IB.instances[0] and ib1.port == 4002
+        # 同目标复用连接
+        assert ibkr_mod._get_client(dict(base)) is ib1
+        # 切到 live: 断开旧连接并用 live 端口重连 (不会把模拟盘持仓当实盘)
+        live = {**base, "mode": "live"}
+        ib2 = ibkr_mod._get_client(live)
+        assert ib2 is _IB.instances[1] and ib2.port == 4001
+        assert ib1.disconnects == 1 and not ib1.connected
+        # 切换市场数据类型也需要重连
+        delayed = {**live, "market_data_type": 1}
+        ib3 = ibkr_mod._get_client(delayed)
+        assert ib3 is _IB.instances[2] and ib3.req_market_type == 1
+        assert ib2.disconnects == 1
+
+    def test_ibkr_requests_serialized_across_threads(self, monkeypatch):
+        """两个线程并发搜索时共用连接的阻塞请求必须串行 (ib_async 非线程安全)."""
+        import threading
+
+        state = {"active": 0, "max": 0}
+        guard = threading.Lock()
+
+        class _IB:
+            def reqMatchingSymbols(self, pattern):
+                with guard:
+                    state["active"] += 1
+                    state["max"] = max(state["max"], state["active"])
+                time.sleep(0.05)
+                with guard:
+                    state["active"] -= 1
+                return []
+
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: _IB())
+        errors = []
+
+        def worker(pat):
+            try:
+                ibkr_mod.search_matches(pat, cfg={"x": 1})
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [
+            threading.Thread(target=worker, args=(p,)) for p in ("AA", "BB")
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not errors
+        assert state["max"] == 1
+
+    def test_pence_quote_accepts_mixed_case_gbp_symbol(self):
+        assert ibkr_mod._is_pence_quote("KAP.IL", "GBp") is True
+        q = quote_from_ticker(
+            "KAP.IL", FakeTicker(price=6440.0, close=6320.0, currency="GBp")
+        )
+        assert q.currency == "GBP"
+        assert q.price == pytest.approx(64.4)
+
+
+class TestIbkrNegativeCacheAndUnavailableScope:
+    def test_invalid_symbol_does_not_poison_no_data_cache(self, monkeypatch):
+        """全部代码 qualify 失败时不能当成「账户无行情订阅」负缓存 5 分钟."""
+        monkeypatch.setattr(ibkr_mod, "_no_data_until", 0.0)
+
+        class _Contract:
+            pass
+
+        monkeypatch.setattr(
+            ibkr_mod,
+            "_ib_module",
+            lambda: types.SimpleNamespace(Contract=_Contract),
+        )
+
+        class _IB:
+            def qualifyContracts(self, *contracts):
+                return [None for _ in contracts]
+
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: _IB())
+        quotes, reason = ibkr_mod.get_quotes_ibkr(
+            [parse("BAD")], cfg={"exchanges": {}}
+        )
+        assert quotes == {} and reason is None
+        assert ibkr_mod._no_data_until == 0.0
+
+    def test_unavailable_cooldown_is_scoped_to_failed_target(self, monkeypatch):
+        """paper 连接失败的 60s 冷却不应挡住切到 live 的首次尝试."""
+        monkeypatch.setattr(ibkr_mod, "_client", None)
+        monkeypatch.setattr(ibkr_mod, "_client_target", None)
+        target_paper = ("127.0.0.1", 4002, 3)
+        monkeypatch.setattr(
+            ibkr_mod, "_unavailable", ("paper refused", time.time())
+        )
+        monkeypatch.setattr(ibkr_mod, "_unavailable_target", target_paper)
+        created = []
+
+        class _Event:
+            def __init__(self):
+                self.handlers = []
+
+            def __iadd__(self, h):
+                self.handlers.append(h)
+                return self
+
+            def __isub__(self, h):
+                if h in self.handlers:
+                    self.handlers.remove(h)
+                return self
+
+        class _IB:
+            def __init__(self):
+                self.connected = False
+                self.RequestTimeout = None
+                self.errorEvent = _Event()
+                created.append(self)
+
+            def connect(self, host, port, clientId, **kwargs):
+                self.port = port
+                self.connected = True
+
+            def isConnected(self):
+                return self.connected
+
+            def disconnect(self):
+                self.connected = False
+
+            def reqMarketDataType(self, kind):
+                pass
+
+        fake_mod = types.SimpleNamespace(IB=_IB, StartupFetchNONE=0)
+        monkeypatch.setattr(ibkr_mod, "_ib_module", lambda: fake_mod)
+        monkeypatch.setattr(
+            ibkr_mod.ibkr_client_ids, "acquire", lambda base, exclude=(): base
+        )
+        monkeypatch.setattr(ibkr_mod.ibkr_client_ids, "release", lambda *a: None)
+        base = {
+            "host": "127.0.0.1",
+            "client_id": 17,
+            "connect_timeout": 1,
+            "market_data_type": 3,
+            "mode": "live",
+        }
+        live = ibkr_mod._get_client(base)
+        assert live is created[0] and live.port == 4001

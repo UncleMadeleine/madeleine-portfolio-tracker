@@ -30,6 +30,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
@@ -60,6 +61,10 @@ _UNAVAILABLE_TTL = 60.0
 _quote_ctx = None
 _unavailable: tuple[str, float] | None = None
 _lock = threading.Lock()
+# SDK QuoteContext 不保证并发调用安全, 且死连接重建会 close 旧上下文;
+# 页面/保温/估值兜底多线程共用一个上下文时串行化请求, 避免一边 close
+# 一边使用或重试踩踏。
+_call_lock = threading.RLock()
 
 
 def load_config(path: str | Path | None = None) -> dict:
@@ -87,8 +92,9 @@ def load_config(path: str | Path | None = None) -> dict:
 def reset() -> None:
     """断开缓存的连接上下文 (配置变更/登录成功后调用, 下次取数重建)."""
     global _unavailable
-    _drop_quote_ctx()
-    _unavailable = None
+    with _call_lock:
+        _drop_quote_ctx()
+        _unavailable = None
 
 
 # ---------------------------------------------------------------------------
@@ -147,11 +153,13 @@ def _language(api, cfg: dict):
     return mapping.get(lang)
 
 
-def build_config(cfg: dict | None = None):
-    """longport.json → SDK Config; 认证方式与凭据错误在此显式报错."""
-    api = _sdk()
-    cfg = cfg or load_config()
-    kwargs = {}
+def _config_kwargs(api, cfg: dict) -> dict:
+    """longport.json 的通用 Config 参数 (语言 + 可选端点覆盖).
+
+    OAuth 登录子进程验证凭据时也必须使用同一套端点覆盖, 否则在 .cn 域名
+    无法解析的网络里登录会失败而正式取数配置其实是对的。
+    """
+    kwargs: dict = {}
     lang = _language(api, cfg)
     if lang is not None:
         kwargs["language"] = lang
@@ -165,6 +173,14 @@ def build_config(cfg: dict | None = None):
         val = str(cfg.get(key) or "").strip()
         if val:
             kwargs[kw] = val
+    return kwargs
+
+
+def build_config(cfg: dict | None = None):
+    """longport.json → SDK Config; 认证方式与凭据错误在此显式报错."""
+    api = _sdk()
+    cfg = cfg or load_config()
+    kwargs = _config_kwargs(api, cfg)
     auth = str(cfg.get("auth") or "oauth").strip().lower()
     if auth == "apikey":
         app_key = str(cfg.get("app_key") or "").strip()
@@ -353,17 +369,18 @@ def _ctx_call(fn, *args, cfg: dict | None = None, **kwargs):
     长连接被服务端/网络断开后, SDK 的 QuoteContext 不暴露 isConnected(),
     死连接上再调用只会持续报错 —— 必须在调用层重建。
     """
-    ctx = _get_quote_ctx(cfg)
-    if ctx is None:
-        raise RuntimeError(unavailable_reason() or "长桥连接不可用")
-    try:
-        return fn(ctx, *args, **kwargs)
-    except Exception:
-        _drop_quote_ctx()
+    with _call_lock:
         ctx = _get_quote_ctx(cfg)
         if ctx is None:
-            raise
-        return fn(ctx, *args, **kwargs)
+            raise RuntimeError(unavailable_reason() or "长桥连接不可用")
+        try:
+            return fn(ctx, *args, **kwargs)
+        except Exception:
+            _drop_quote_ctx()
+            ctx = _get_quote_ctx(cfg)
+            if ctx is None:
+                raise
+            return fn(ctx, *args, **kwargs)
 
 
 def _get_quote_ctx(cfg: dict | None = None):
@@ -783,21 +800,64 @@ def get_history_longport(
 # ---------------------------------------------------------------------------
 
 
+def _us_overview_positions(overview) -> list:
+    """USAssetOverview.stock_list → 与 StockPosition 同形的持仓列表.
+
+    美股数据中心账户调用 AP 专用的 stock_positions 会报区域错误, SDK 文档
+    指明改用 us_asset_overview().stock_list。字段:
+    full_symbol (AAPL.US) / quantity (str) / average_cost (str) / currency.
+    """
+    out: list = []
+    for entry in getattr(overview, "stock_list", None) or []:
+        raw = str(
+            getattr(entry, "full_symbol", "")
+            or getattr(entry, "symbol", "")
+            or ""
+        ).strip()
+        if raw and "." not in raw:
+            raw = f"{raw}.US"
+        qty = _f(getattr(entry, "quantity", None))
+        side = str(getattr(entry, "position_side", "") or "").strip().upper()
+        if qty is not None and side == "SHORT" and qty > 0:
+            qty = -qty
+        out.append(
+            SimpleNamespace(
+                symbol=raw,
+                quantity=qty,
+                cost_price=getattr(entry, "average_cost", None),
+                currency=getattr(entry, "currency", ""),
+            )
+        )
+    return out
+
+
 def fetch_stock_positions(cfg: dict | None = None) -> list:
     """读取账户股票持仓 (需要凭据有效); 失败抛 RuntimeError."""
     api = _sdk()
     ctx = None
     try:
         ctx = api.TradeContext(build_config(cfg))
-        resp = ctx.stock_positions()
+        try:
+            resp = ctx.stock_positions()
+        except Exception as primary:
+            # 美股数据中心账户: stock_positions 是 AP 专用接口会报区域错误,
+            # 回退 us_asset_overview().stock_list (旧 SDK 无此方法则保留原错).
+            overview_fn = getattr(ctx, "us_asset_overview", None)
+            if not callable(overview_fn):
+                raise
+            try:
+                overview = overview_fn()
+            except Exception:
+                raise primary
+            return _us_overview_positions(overview)
+        positions: list = []
+        for ch in getattr(resp, "channels", []) or []:
+            positions.extend(getattr(ch, "positions", []) or [])
+        return positions
     except Exception as e:  # noqa: BLE001 - 统一转可读错误
         raise RuntimeError(f"长桥持仓查询失败: {e}") from e
     finally:
         _close_ctx(ctx)
-    positions: list = []
-    for ch in getattr(resp, "channels", []) or []:
-        positions.extend(getattr(ch, "positions", []) or [])
-    return positions
 
 
 def positions_to_rows(positions: list) -> tuple[list[dict], list[str]]:
@@ -838,6 +898,9 @@ def positions_to_rows(positions: list) -> tuple[list[dict], list[str]]:
             continue
         cost = _f(getattr(pos, "cost_price", None))
         ccy = str(getattr(pos, "currency", "") or "").strip().upper()
+        # 长桥对沪深/人民币柜台报 CNH, 与行情路径统一归成项目 CNY 口径.
+        if ccy == "CNH":
+            ccy = "CNY"
         rows.append(
             {
                 "symbol": y,
@@ -919,10 +982,16 @@ def watchlist_to_rows(groups: list) -> tuple[list[dict], list[str]]:
                 ref = f"长桥关注价 {wp:g}"
                 note = f"{note} ({ref})" if note else ref
             if yahoo in seen:
-                # 同代码已在先前分组导入过: 只补组名, 不重复出 row
+                # 同代码已在先前分组导入过: 补组名; 首条无 note(空名称/无关注价)
+                # 而后续分组带了名称时补上, 不把可见信息丢掉。
                 for r in rows:
-                    if r["symbol"] == yahoo and name not in r["lists"]:
+                    if r["symbol"] != yahoo:
+                        continue
+                    if name not in r["lists"]:
                         r["lists"].append(name)
+                    if note and not r.get("note"):
+                        r["note"] = note
+                    break
                 continue
             seen.add(yahoo)
             rows.append({"symbol": yahoo, "lists": [name], "note": note or None})

@@ -988,3 +988,123 @@ def test_close_ctx_calls_close_and_swallows_errors():
     # 旧版 SDK 无 close 或 close 抛错时不能影响主流程
     lp._close_ctx(_BadClose())
     lp._close_ctx(object())
+
+
+class TestLongportPositionAndWatchlistFixes:
+    def test_fetch_stock_positions_falls_back_to_us_asset_overview(self, monkeypatch):
+        """美股数据中心账户 stock_positions 报区域错误 → 回退 us_asset_overview."""
+
+        class _Ctx:
+            def stock_positions(self):
+                raise RuntimeError("region error: AP accounts only")
+
+            def us_asset_overview(self):
+                return SimpleNamespace(
+                    stock_list=[
+                        SimpleNamespace(
+                            symbol="AAPL",
+                            full_symbol="AAPL.US",
+                            quantity="-10",
+                            average_cost="150.5",
+                            currency="USD",
+                            position_side="SHORT",
+                        ),
+                        SimpleNamespace(
+                            symbol="",
+                            full_symbol="MSFT.US",
+                            quantity="5",
+                            average_cost="",
+                            currency="USD",
+                            position_side="LONG",
+                        ),
+                        SimpleNamespace(
+                            symbol="TSLA",
+                            full_symbol="",
+                            quantity="2",
+                            average_cost="200",
+                            currency="USD",
+                            position_side="SHORT",
+                        ),
+                    ]
+                )
+
+        api = SimpleNamespace(TradeContext=lambda cfg: _Ctx())
+        with _fake_sdk(api):
+            with patch.object(lp, "build_config", return_value=object()):
+                positions = lp.fetch_stock_positions()
+        by_sym = {p.symbol: p for p in positions}
+        assert set(by_sym) == {"AAPL.US", "MSFT.US", "TSLA.US"}
+        assert by_sym["AAPL.US"].quantity == -10
+        assert by_sym["MSFT.US"].cost_price == ""
+        assert by_sym["TSLA.US"].quantity == -2
+        rows, skipped = lp.positions_to_rows(positions)
+        by_row = {r["symbol"]: r for r in rows}
+        assert by_row["AAPL"]["quantity"] == -10
+        assert by_row["AAPL"]["avg_cost"] == pytest.approx(150.5)
+        assert by_row["MSFT"]["avg_cost"] is None
+        assert by_row["TSLA"]["quantity"] == -2
+        assert skipped == []
+
+    def test_watchlist_duplicate_group_fills_missing_note(self):
+        groups = [
+            _wl_group("a", [_wl_sec("700.HK", "", None)]),
+            _wl_group("b", [_wl_sec("700.HK", "腾讯", 300)]),
+        ]
+        rows, skipped = lp.watchlist_to_rows(groups)
+        assert skipped == []
+        assert len(rows) == 1
+        assert rows[0]["lists"] == ["a", "b"]
+        assert rows[0]["note"] == "腾讯 (长桥关注价 300)"
+
+    def test_oauth_subprocess_passes_endpoint_overrides(self, tmp_path, monkeypatch):
+        from tracker import longport_oauth
+
+        state_file = tmp_path / "state.json"
+        monkeypatch.setattr(longport_oauth, "_STATE_PATH", state_file)
+        cfg = {
+            "auth": "oauth",
+            "client_id": "cid-9",
+            "callback_port": 60355,
+            "language": "en",
+            "http_url": "https://openapi.example.com",
+            "quote_ws_url": "wss://quote.example.com",
+            "trade_ws_url": "wss://trade.example.com",
+        }
+        monkeypatch.setattr(
+            longport_oauth.longport, "load_config", lambda path=None: cfg
+        )
+        captured = {}
+
+        class FakeBuilder:
+            def __init__(self, cid, port=None):
+                pass
+
+            def build(self, on_open):
+                on_open("https://fake.authorize/url")
+                return object()
+
+        def fake_from_oauth(oauth, **kwargs):
+            captured.update(kwargs)
+            return object()
+
+        fake_api = SimpleNamespace(
+            OAuthBuilder=FakeBuilder,
+            Language=SimpleNamespace(ZH_CN=1, ZH_HK=2, EN=3),
+            Config=SimpleNamespace(from_oauth=fake_from_oauth),
+        )
+        monkeypatch.setattr(longport_oauth.longport, "_sdk", lambda: fake_api)
+        rc = longport_oauth.main()
+        assert rc == 0
+        assert captured == {
+            "language": 3,
+            "http_url": "https://openapi.example.com",
+            "quote_ws_url": "wss://quote.example.com",
+            "trade_ws_url": "wss://trade.example.com",
+        }
+
+
+def test_positions_to_rows_normalizes_cnh_to_cny():
+    pos = _pos("600519.SH", 10, 1500.0, "CNH", "CN")
+    rows, skipped = lp.positions_to_rows([pos])
+    assert skipped == []
+    assert rows[0]["currency"] == "CNY"

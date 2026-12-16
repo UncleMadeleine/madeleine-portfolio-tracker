@@ -169,3 +169,12 @@ def test_akshare_history_uses_bond_daily(monkeypatch):
     assert len(df) == 1
     assert df.iloc[0]["close"] == 83.923
     assert str(df.iloc[0]["date"].date()) == "2026-11-20"
+
+
+def test_ttm_source_applicable_longport_skips_convertible_bond():
+    """可转债不在长桥覆盖域: 不能算「源未响应」卡住 TTM 否定缓存."""
+    from tracker import valuation
+
+    flags = {"longport": True}
+    assert not valuation._ttm_source_applicable("longport", "110081.SS", flags)
+    assert valuation._ttm_source_applicable("longport", "600519.SS", flags)

@@ -1094,3 +1094,134 @@ class TestLongportBatchCache:
         )
         assert (evs, err) == ([], None)
         assert api.calls == 1
+
+
+class TestLongportCalendarTruncation:
+    def _info(self, sym, content="Q3"):
+        return SimpleNamespace(
+            symbol=sym,
+            date="2026.11.05",
+            date_type="盘前",
+            content=content,
+            counter_name="",
+            data_kv=[],
+            star=0,
+        )
+
+    def test_offset_fills_truncated_single_day_group(self, monkeypatch):
+        """group.count > len(infos) 时当天被截断, 必须按 offset 分页补齐."""
+        calls = []
+
+        class _FakeCalendar:
+            def finance_calendar(self, category, start, end, market=None, offset=None):
+                calls.append((start, end, market, offset))
+                if offset is None:
+                    infos = [self._info("AAPL.US", "first")]
+                    return SimpleNamespace(
+                        list=[
+                            SimpleNamespace(
+                                date="2026-11-05", count=2, infos=infos
+                            )
+                        ],
+                        next_date="",
+                    )
+                if offset == 1:
+                    infos = [self._info("MSFT.US", "second")]
+                    return SimpleNamespace(
+                        list=[
+                            SimpleNamespace(
+                                date="2026-11-05", count=2, infos=infos
+                            )
+                        ],
+                        next_date="",
+                    )
+                return SimpleNamespace(list=[], next_date="")
+
+            def _info(self, sym, content):
+                return SimpleNamespace(
+                    symbol=sym,
+                    date="2026.11.05",
+                    date_type="盘前",
+                    content=content,
+                    counter_name="",
+                    data_kv=[],
+                    star=0,
+                )
+
+        fake_cal = _FakeCalendar()
+        monkeypatch.setattr(
+            events_longport, "_lp_config_builder", lambda cfg: fake_cal
+        )
+        from tracker import longport as lp_mod
+
+        monkeypatch.setattr(
+            lp_mod,
+            "_sdk",
+            lambda: SimpleNamespace(
+                CalendarCategory=SimpleNamespace(
+                    Report="Report", Dividend="Dividend"
+                )
+            ),
+        )
+        evs, err = events_longport._fetch_lp_month_events(
+            "US",
+            "Report",
+            date(2026, 11, 1),
+            date(2026, 11, 30),
+            refresh=True,
+        )
+        assert err is None
+        assert [e["symbol"] for e in evs] == ["AAPL", "MSFT"]
+        assert calls[0] == ("2026-11-01", "2026-11-30", "US", None)
+        assert ("2026-11-05", "2026-11-05", "US", 1) in calls
+
+    def test_no_offset_when_group_not_truncated(self, monkeypatch):
+        calls = []
+
+        class _FakeCalendar:
+            def finance_calendar(self, category, start, end, market=None, offset=None):
+                calls.append(offset)
+                return SimpleNamespace(
+                    list=[
+                        SimpleNamespace(
+                            date="2026-11-05",
+                            count=1,
+                            infos=[
+                                SimpleNamespace(
+                                    symbol="AAPL.US",
+                                    date="2026.11.05",
+                                    date_type="盘前",
+                                    content="ok",
+                                    counter_name="",
+                                    data_kv=[],
+                                    star=0,
+                                )
+                            ],
+                        )
+                    ],
+                    next_date="",
+                )
+
+        monkeypatch.setattr(
+            events_longport, "_lp_config_builder", lambda cfg: _FakeCalendar()
+        )
+        from tracker import longport as lp_mod
+
+        monkeypatch.setattr(
+            lp_mod,
+            "_sdk",
+            lambda: SimpleNamespace(
+                CalendarCategory=SimpleNamespace(
+                    Report="Report", Dividend="Dividend"
+                )
+            ),
+        )
+        evs, err = events_longport._fetch_lp_month_events(
+            "US",
+            "Report",
+            date(2026, 11, 1),
+            date(2026, 11, 30),
+            refresh=True,
+        )
+        assert err is None and len(evs) == 1
+        assert calls == [None]

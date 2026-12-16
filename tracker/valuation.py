@@ -457,11 +457,11 @@ def _ttm_source_applicable(
     if source == "longport":
         if not flags.get("longport"):
             return False
-        if p.is_b_share or p.market is Market.SG:
-            return False
         from . import longport
 
-        return bool(longport.yahoo_to_longport(p.yahoo))
+        # 与行情/历史域过滤完全一致: B 股/SG/沪深可转债等长桥不覆盖的品种
+        # 不能算「参与了但没拿到」, 否则每次都会卡在待重试状态不写否定缓存。
+        return bool(longport.can_access(p))
     if source == "ibkr":
         if not flags.get("ibkr"):
             return False

@@ -43,7 +43,7 @@ def main() -> int:
     cfg = longport.load_config()
 
     client_id = str(cfg.get("client_id") or "").strip()
-    if not client_id or "填入" in client_id:
+    if not client_id or "填入" in client_id or "YOUR_" in client_id:
         _write_state({"status": "error", "message": "longport.json 缺少有效 client_id"})
         print("❌ longport.json 缺少有效 client_id", file=sys.stderr)
         return 2
@@ -92,8 +92,7 @@ def main() -> int:
             else api.OAuthBuilder(client_id)
         )
         oauth = builder.build(on_open)
-        lang = longport._language(api, cfg)
-        kwargs = {"language": lang} if lang is not None else {}
+        kwargs = longport._config_kwargs(api, cfg)
         api.Config.from_oauth(oauth, **kwargs)  # 验证凭据真实可用
     except Exception as e:  # noqa: BLE001 - 失败透出
         done.set()

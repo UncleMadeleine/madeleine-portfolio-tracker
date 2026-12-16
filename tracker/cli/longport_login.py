@@ -21,7 +21,7 @@ def cmd_longport_login(args) -> None:
 
     cfg = longport.load_config()
     client_id = str(cfg.get("client_id") or "").strip()
-    if not client_id or "填入" in client_id:
+    if not client_id or "填入" in client_id or "YOUR_" in client_id:
         _finish_with_error(
             "longport.json 缺少有效 client_id。"
             "请先运行 tracker init 生成配置 (模板见包内 "

@@ -76,11 +76,16 @@ _UNAVAILABLE_TTL = 60.0
 #: 同一进程遇到外部程序占用 clientId 时最多换槽次数 (Error 326 会立即返回)
 _CLIENT_ID_ATTEMPTS = 3
 _client = None
+_client_target: tuple[str, int, int] | None = None
 _unavailable: tuple[str, float] | None = None
+_unavailable_target: tuple[str, int, int] | None = None
 # ib_async 连接不是线程安全的, 且 Gateway 对同一 clientId 只允许一条连接:
 # 页面主线程 + 保温线程 + 汇率/搜索并发首次访问时会各自 connect, 多余连接
-# 直接报 "client id already in use", 旧连接也被覆盖泄漏。整个建连过程串行化。
+# 直接报 "client id already in use", 旧连接也被覆盖泄漏。建连与所有阻塞式
+# 请求共用同一把可重入锁串行化: 同一连接上的并发 req/reply 会打乱 ib_async
+# 的单事件循环与 wrapper 请求表。_client_lock 单独保护连接状态字段。
 _client_lock = threading.RLock()
+_io_lock = threading.RLock()
 
 # IBKR 批量分块: 账户并发行情线有限额 (典型 100), 一次性 reqTickers 全部
 # 合约 (自选 600+ 时) 超量的请求会被 IBKR 静默忽略 → ib_async 的 gather
@@ -144,12 +149,22 @@ def load_config(path: str | Path | None = None) -> dict:
     return cfg
 
 
+def _clear_session_guards() -> None:
+    """清空与连接/账户绑定的进程内失败冷却."""
+    global _no_data_until
+    _no_data_until = 0.0
+    with _fx_fail_lock:
+        _fx_fail_until.clear()
+    reset_history_fail()
+
+
 def reset() -> None:
-    global _client, _unavailable, _no_data_until
-    with _client_lock:
+    global _client, _client_target, _unavailable, _unavailable_target
+    with _io_lock, _client_lock:
         old, _client = _client, None
+        _client_target = None
         _unavailable = None
-        _no_data_until = 0.0
+        _unavailable_target = None
         if old is not None:
             try:
                 old.disconnect()
@@ -157,10 +172,8 @@ def reset() -> None:
                 pass
         # 连接已断开才释放 clientId 槽位, 让其它进程可立即接管。
         ibkr_client_ids.release()
-    # 重置连接/配置后不复用旧的汇率失败冷却: 用户可能刚订阅行情包或换了账户。
-    with _fx_fail_lock:
-        _fx_fail_until.clear()
-    reset_history_fail()
+        # 重置连接/配置后不复用旧的汇率失败冷却: 用户可能刚订阅行情包或换了账户。
+        _clear_session_guards()
 
 
 def has_connection() -> bool:
@@ -169,13 +182,14 @@ def has_connection() -> bool:
     供 TTM 股息率兜底等场景判断: ``use_ibkr`` 关闭但本进程刚为行情连过
     Gateway 时, 仍然值得尝试 generic tick 456; 判断失败也不应改变连接状态。
     """
-    client = _client
-    if client is None:
-        return False
-    try:
-        return bool(client.isConnected())
-    except Exception:  # noqa: BLE001 - 连接对象状态异常按未连接处理
-        return False
+    with _io_lock:
+        client = _client
+        if client is None:
+            return False
+        try:
+            return bool(client.isConnected())
+        except Exception:  # noqa: BLE001 - 连接对象状态异常按未连接处理
+            return False
 
 
 def _ib_module():
@@ -194,27 +208,67 @@ def _ib_module():
 
 
 def _get_client(cfg: dict):
-    with _client_lock:
+    with _io_lock, _client_lock:
         return _get_client_locked(cfg)
 
 
+def _client_identity(cfg: dict) -> tuple[str, int, int]:
+    """连接身份: host + 实际端口 + 市场数据类型.
+
+    同一进程里 UI 导入页可选 paper/live 或改动配置; 仅凭 ``isConnected()``
+    复用旧连接会串到另一个账户/端口 (例如实盘导入读到模拟盘持仓)。
+    """
+    return (
+        str(cfg["host"]),
+        _mode_port(cfg),
+        int(cfg["market_data_type"]),
+    )
+
+
 def _get_client_locked(cfg: dict):
-    global _client, _unavailable
-    if _client is not None and _client.isConnected():
-        return _client
-    if _unavailable is not None:
-        if time.time() - _unavailable[1] < _UNAVAILABLE_TTL:
-            return None
-        _unavailable = None
+    global _client, _client_target, _unavailable, _unavailable_target
     required_keys = ["host", "client_id", "connect_timeout", "market_data_type"]
     for k in required_keys:
         if k not in cfg:
             _unavailable = (f"配置缺失: {k}", time.time())
+            _unavailable_target = None
             return None
     mode = str(cfg.get("mode") or "paper").strip().lower()
     if mode not in _MODE_PORTS:
         _unavailable = (f"未知 mode: {mode!r} (可选: paper/live)", time.time())
+        _unavailable_target = None
         return None
+    try:
+        target = _client_identity(cfg)
+    except (TypeError, ValueError) as e:
+        _unavailable = (f"配置无效: {e}", time.time())
+        _unavailable_target = None
+        return None
+    if _client is not None:
+        try:
+            connected = bool(_client.isConnected())
+        except Exception:  # noqa: BLE001 - 状态异常按已断开处理
+            connected = False
+        # _client_target is None 兼容测试/外部直接注入的假连接.
+        if connected and (_client_target is None or _client_target == target):
+            return _client
+        old = _client
+        _client = None
+        _client_target = None
+        if old is not None:
+            try:
+                old.disconnect()
+            except Exception:  # noqa: BLE001 - 关闭旧连接失败不阻断重连
+                pass
+        # 换到另一个 Gateway/账户后旧订阅/历史失败冷却不再适用.
+        _clear_session_guards()
+    if _unavailable is not None:
+        # 失败冷却按目标隔离: paper 连不上不能挡住切换到 live 的首次尝试.
+        if _unavailable_target is None or _unavailable_target == target:
+            if time.time() - _unavailable[1] < _UNAVAILABLE_TTL:
+                return None
+        _unavailable = None
+        _unavailable_target = None
     try:
         base_client_id = int(cfg["client_id"])
     except (TypeError, ValueError):
@@ -254,6 +308,7 @@ def _get_client_locked(cfg: dict):
             ib.RequestTimeout = _IBKR_CHUNK_TIMEOUT
             ib.reqMarketDataType(int(cfg["market_data_type"]))
             stale, _client = _client, ib
+            _client_target = target
             if stale is not None:
                 # 旧连接已断但仍持有 socket/后台线程: 覆盖前显式关闭, 否则每次
                 # 重连都泄漏一条连接和一个 ib_async 事件循环线程。
@@ -261,6 +316,7 @@ def _get_client_locked(cfg: dict):
                     stale.disconnect()
                 except Exception:  # noqa: BLE001 - 关闭旧连接失败不应否定新连接
                     pass
+            _clear_session_guards()
             if client_id != base_client_id:
                 logger.info(
                     "IBKR client_id %s 已被占用, 本进程改用 %s",
@@ -288,6 +344,7 @@ def _get_client_locked(cfg: dict):
             else:
                 reason = _conn_fail_reason(e, cfg)
             _unavailable = (reason, time.time())
+            _unavailable_target = target
             return None
         finally:
             if ib is not None:
@@ -431,9 +488,11 @@ def _is_pence_quote(yahoo_symbol: str, raw_ccy: str) -> bool:
     行情 (quote_from_ticker) 与成本 (positions_to_rows 的 avgCost) 共用本判定,
     两者本就同单位 (IBKR 的每股价格字段)。
     """
-    ccy = (raw_ccy or "").strip().upper()
-    if is_pence(ccy):
+    # 大小写混用的 GBp/GBX 必须在 upper() 前交给 is_pence: "GBp".upper()
+    # 会变成与英镑本体相同的 "GBP", 从而漏掉 ÷100。
+    if is_pence(raw_ccy):
         return True
+    ccy = (raw_ccy or "").strip().upper()
     suffix = yahoo_symbol.rsplit(".", 1)[-1].upper() if "." in yahoo_symbol else ""
     return ccy == "GBP" and suffix in ("L", "AL")
 
@@ -508,39 +567,49 @@ def get_quotes_ibkr(
     if not claimed:
         return {}, None
     global _no_data_until
-    # 刚检测过「连上但零行情」(无订阅): TTL 内跳过, 不重复白等块超时
-    if time.time() < _no_data_until:
-        return {}, "暂无行情数据 (刚检测过, 稍后自动重试), 已回退默认数据源"
-    cfg = cfg or load_config()
-    ib = _get_client(cfg)
-    if ib is None:
-        reason = _unavailable[0] if _unavailable else "不可用"
-        return {}, reason
-    m = _ib_module()
-    quotes: dict[str, Quote] = {}
-    empty_streak = 0
-    wasted = 0.0  # 空块累计耗时 (有数据的块不计): 无订阅/超限额时及时收手
-    exhausted = True  # 是否跑完所有块 (提前 break = False)
-    for start in range(0, len(claimed), _IBKR_CHUNK):
-        if start:
-            time.sleep(0.3)  # 块间轻微退让, 避免打满 IBKR 消息频率
-        t_chunk = time.time()
-        got = _ibkr_chunk_quotes(ib, m, claimed[start : start + _IBKR_CHUNK], cfg)
-        quotes.update(got)
-        if got:
-            empty_streak = 0
-            wasted = 0.0
-        else:
-            empty_streak += 1
-            wasted += time.time() - t_chunk
-            if empty_streak >= _IBKR_EMPTY_GIVEUP or wasted > _IBKR_WASTED_BUDGET:
-                exhausted = False
-                break  # 连续空块/空块耗时超预算: 剩余合约交回默认数据源
-    if not quotes and exhausted:
-        # 仅当**所有块都试过仍零行情** (确认账户无所查市场订阅) 才负缓存;
-        # 提前 break (前几块无订阅但后面可能有) 不写, 否则误伤后续 5 分钟全部请求
-        _no_data_until = time.time() + _IBKR_NO_DATA_TTL
-    return quotes, None
+    with _io_lock:
+        # 刚检测过「连上但零行情」(无订阅): TTL 内跳过, 不重复白等块超时
+        if time.time() < _no_data_until:
+            return {}, "暂无行情数据 (刚检测过, 稍后自动重试), 已回退默认数据源"
+        cfg = cfg or load_config()
+        ib = _get_client(cfg)
+        if ib is None:
+            reason = _unavailable[0] if _unavailable else "不可用"
+            return {}, reason
+        m = _ib_module()
+        quotes: dict[str, Quote] = {}
+        empty_streak = 0
+        wasted = 0.0  # 空块累计耗时 (有数据的块不计): 无订阅/超限额时及时收手
+        exhausted = True  # 是否跑完所有块 (提前 break = False)
+        qualified_total = 0
+        for start in range(0, len(claimed), _IBKR_CHUNK):
+            if start:
+                time.sleep(0.3)  # 块间轻微退让, 避免打满 IBKR 消息频率
+            t_chunk = time.time()
+            chunk_stats: dict[str, int] = {}
+            got = _ibkr_chunk_quotes(
+                ib, m, claimed[start : start + _IBKR_CHUNK], cfg, chunk_stats
+            )
+            qualified_total += chunk_stats.get("qualified", 0)
+            quotes.update(got)
+            if got:
+                empty_streak = 0
+                wasted = 0.0
+            else:
+                empty_streak += 1
+                wasted += time.time() - t_chunk
+                if (
+                    empty_streak >= _IBKR_EMPTY_GIVEUP
+                    or wasted > _IBKR_WASTED_BUDGET
+                ):
+                    exhausted = False
+                    break  # 连续空块/空块耗时超预算: 剩余合约交回默认数据源
+        if not quotes and exhausted and qualified_total > 0:
+            # 仅当**所有块都试过、确有合约合格却零行情** (确认账户无所查市场
+            # 订阅) 才负缓存; 单个无效代码 (qualify 全失败) 或提前 break 不写,
+            # 否则会误伤后续 5 分钟全部 IBKR 请求。
+            _no_data_until = time.time() + _IBKR_NO_DATA_TTL
+        return quotes, None
 
 
 def _qualify_contract_pairs(
@@ -582,15 +651,24 @@ def _qualify_contract_pairs(
     return good
 
 
-def _ibkr_chunk_quotes(ib, m, chunk: list[ParsedSymbol], cfg: dict) -> dict[str, Quote]:
+def _ibkr_chunk_quotes(
+    ib,
+    m,
+    chunk: list[ParsedSymbol],
+    cfg: dict,
+    stats: dict | None = None,
+) -> dict[str, Quote]:
     """一块合约的行情: qualify → reqTickers → 提价。
 
     块内硬超时由 ib.RequestTimeout 保证 (连接时统一设置); 单块失败
     (超时/IBKR 报错) 返回 {} 由调用方计数, 不中断其余块, 也不抛到页面。
+    stats["qualified"] 回填本块合格合约数 (区分「无订阅」与「代码无效」)。
     """
     good = _qualify_contract_pairs(ib, m, chunk, cfg)
     if not good:
         return {}
+    if stats is not None:
+        stats["qualified"] = len(good)
     try:
         tickers = ib.reqTickers(*[c for c, _ in good])
     except Exception:
@@ -659,70 +737,77 @@ def fetch_dividend_yields(
         return {}
 
     cfg = cfg or load_config()
-    ib = _get_client(cfg)
-    if ib is None:
-        return {}
-    m = _ib_module()
+    with _io_lock:
+        ib = _get_client(cfg)
+        if ib is None:
+            return {}
+        m = _ib_module()
 
-    out: dict[str, float | None] = {}
-    deadline = time.time() + _IBKR_DIV_BUDGET
-    for start in range(0, len(parsed), _IBKR_DIV_CHUNK):
-        if time.time() >= deadline:
-            break
-        chunk = parsed[start : start + _IBKR_DIV_CHUNK]
-        good = _qualify_contract_pairs(ib, m, chunk, cfg)
-        if not good:
-            continue
-
-        tickers: list[tuple[str, object, object]] = []
-        for contract, yahoo in good:
-            try:
-                ticker = ib.reqMktData(contract, "456", False, False, [])
-            except Exception:  # noqa: BLE001 - 单合约失败跳过
+        out: dict[str, float | None] = {}
+        deadline = time.time() + _IBKR_DIV_BUDGET
+        for start in range(0, len(parsed), _IBKR_DIV_CHUNK):
+            if time.time() >= deadline:
+                break
+            chunk = parsed[start : start + _IBKR_DIV_CHUNK]
+            good = _qualify_contract_pairs(ib, m, chunk, cfg)
+            if not good:
                 continue
-            tickers.append((yahoo, contract, ticker))
-        if not tickers:
-            continue
 
-        # 等 tick 59; 未订阅/无股息数据的合约不会发该 tick, 到点后按 None 处理
-        end = min(deadline, time.time() + _IBKR_DIV_TIMEOUT)
-        while time.time() < end:
-            if all(
-                getattr(t, "dividends", None) is not None
-                for _, _, t in tickers
-            ):
-                break
-            try:
-                ib.waitOnUpdate(timeout=max(0.05, min(0.5, end - time.time())))
-            except Exception:  # noqa: BLE001 - 超时/连接抖动按本轮无数据处理
-                break
-
-        for yahoo, contract, ticker in tickers:
-            try:
-                dividends = getattr(ticker, "dividends", None)
-                if dividends is None:
-                    # 已订阅但没等到 tick: 记为确认无数据, 避免每次 rerun 都
-                    # 重新等满超时 (行情订阅/权限问题同样落这里)
-                    out[yahoo] = None
-                    continue
-                past = _f(getattr(dividends, "past12Months", None))
-                q = quote_from_ticker(yahoo, ticker)
-                price = q.price if q is not None else _f(getattr(ticker, "last", None))
-                if (
-                    past is None
-                    or past < 0
-                    or price is None
-                    or price <= 0
-                ):
-                    out[yahoo] = None
-                    continue
-                out[yahoo] = past / price * 100.0
-            finally:
+            tickers: list[tuple[str, object, object]] = []
+            for contract, yahoo in good:
                 try:
-                    ib.cancelMktData(contract)
-                except Exception:  # noqa: BLE001 - 清理失败不影响结果
-                    pass
-    return out
+                    ticker = ib.reqMktData(contract, "456", False, False, [])
+                except Exception:  # noqa: BLE001 - 单合约失败跳过
+                    continue
+                tickers.append((yahoo, contract, ticker))
+            if not tickers:
+                continue
+
+            # 等 tick 59; 未订阅/无股息数据的合约不会发该 tick, 到点后按 None 处理
+            end = min(deadline, time.time() + _IBKR_DIV_TIMEOUT)
+            while time.time() < end:
+                if all(
+                    getattr(t, "dividends", None) is not None
+                    for _, _, t in tickers
+                ):
+                    break
+                try:
+                    ib.waitOnUpdate(
+                        timeout=max(0.05, min(0.5, end - time.time()))
+                    )
+                except Exception:  # noqa: BLE001 - 超时/连接抖动按本轮无数据处理
+                    break
+
+            for yahoo, contract, ticker in tickers:
+                try:
+                    dividends = getattr(ticker, "dividends", None)
+                    if dividends is None:
+                        # 已订阅但没等到 tick: 记为确认无数据, 避免每次 rerun 都
+                        # 重新等满超时 (行情订阅/权限问题同样落这里)
+                        out[yahoo] = None
+                        continue
+                    past = _f(getattr(dividends, "past12Months", None))
+                    q = quote_from_ticker(yahoo, ticker)
+                    price = (
+                        q.price
+                        if q is not None
+                        else _f(getattr(ticker, "last", None))
+                    )
+                    if (
+                        past is None
+                        or past < 0
+                        or price is None
+                        or price <= 0
+                    ):
+                        out[yahoo] = None
+                        continue
+                    out[yahoo] = past / price * 100.0
+                finally:
+                    try:
+                        ib.cancelMktData(contract)
+                    except Exception:  # noqa: BLE001 - 清理失败不影响结果
+                        pass
+        return out
 
 
 _A_SHARE_SH_PREFIX = ("5", "6", "9")
@@ -739,30 +824,31 @@ def search_matches(pattern: str, cfg: dict | None = None) -> list[dict] | None:
     if not pat or len(pat) < 2 or not pat.isascii():
         return []  # IBKR 只匹配 ASCII 代码/名称片段; 空参数直接无结果
     cfg = cfg or load_config()
-    ib = _get_client(cfg)
-    if ib is None:
-        return None
-    try:
-        descs = ib.reqMatchingSymbols(pat)
-    except Exception:
-        return None
-    out: list[dict] = []
-    for d in descs or []:
-        c = getattr(d, "contract", None)
-        if c is None or getattr(c, "secType", "") != "STK":
-            continue
-        out.append(
-            {
-                "symbol": str(getattr(c, "symbol", "") or "").strip(),
-                "exchange": str(getattr(c, "exchange", "") or "").strip(),
-                "primary_exchange": str(
-                    getattr(c, "primaryExchange", "") or ""
-                ).strip(),
-                "currency": str(getattr(c, "currency", "") or "").strip(),
-                "long_name": str(getattr(c, "longName", "") or "").strip(),
-            }
-        )
-    return out
+    with _io_lock:
+        ib = _get_client(cfg)
+        if ib is None:
+            return None
+        try:
+            descs = ib.reqMatchingSymbols(pat)
+        except Exception:
+            return None
+        out: list[dict] = []
+        for d in descs or []:
+            c = getattr(d, "contract", None)
+            if c is None or getattr(c, "secType", "") != "STK":
+                continue
+            out.append(
+                {
+                    "symbol": str(getattr(c, "symbol", "") or "").strip(),
+                    "exchange": str(getattr(c, "exchange", "") or "").strip(),
+                    "primary_exchange": str(
+                        getattr(c, "primaryExchange", "") or ""
+                    ).strip(),
+                    "currency": str(getattr(c, "currency", "") or "").strip(),
+                    "long_name": str(getattr(c, "longName", "") or "").strip(),
+                }
+            )
+        return out
 
 
 def ibkr_to_yahoo(
@@ -978,65 +1064,72 @@ def get_history_ibkr(
     if not claimed:
         return {}, None
     cfg = cfg or load_config()
-    blocked = history_blocked()
-    if blocked is not None:
-        return {}, blocked
-    ib = _get_client(cfg)
-    if ib is None:
-        reason = _unavailable[0] if _unavailable else "不可用"
-        return {}, reason
-    m = _ib_module()
-    results: dict[str, pd.DataFrame] = {}
-    first_err: str | None = None
-    for p in claimed:
-        spec = contract_spec(p, cfg.get("exchanges"))
-        c = m.Contract()
-        c.symbol = spec.symbol
-        c.secType = "STK"
-        c.exchange = spec.exchange
-        c.currency = spec.currency
-        if spec.trading_class:
-            c.tradingClass = spec.trading_class
-        try:
-            qualified = ib.qualifyContracts(c)
-            if not qualified:
+    with _io_lock:
+        blocked = history_blocked()
+        if blocked is not None:
+            return {}, blocked
+        ib = _get_client(cfg)
+        if ib is None:
+            reason = _unavailable[0] if _unavailable else "不可用"
+            return {}, reason
+        m = _ib_module()
+        results: dict[str, pd.DataFrame] = {}
+        first_err: str | None = None
+        for p in claimed:
+            spec = contract_spec(p, cfg.get("exchanges"))
+            c = m.Contract()
+            c.symbol = spec.symbol
+            c.secType = "STK"
+            c.exchange = spec.exchange
+            c.currency = spec.currency
+            if spec.trading_class:
+                c.tradingClass = spec.trading_class
+            try:
+                qualified = ib.qualifyContracts(c)
+                if not qualified:
+                    continue
+                # 显式区间优先; 否则按 months 回看至今 (months*31 与 orchestration
+                # 给 yfinance/akshare 的口径一致, 保证同一窗口各源数据可比)
+                if start_date:
+                    start_d = date.fromisoformat(start_date)
+                    end_d = (
+                        date.fromisoformat(end_date) if end_date else date.today()
+                    )
+                else:
+                    end_d = date.today()
+                    start_d = end_d - timedelta(days=max(months, 1) * 31)
+                rows = _ibkr_daily_bars(ib, qualified[0], start_d, end_d)
+                if not rows:
+                    continue
+                # 与实时行情/持仓成本同口径: LSE 英镑柜台 (IBKR 报 GBP) 的日K
+                # 也是便士价, 不 ÷100 会让 kline 与 quote 相差 100 倍。
+                if _is_pence_quote(
+                    p.yahoo, getattr(qualified[0], "currency", "")
+                ):
+                    for r in rows:
+                        for key in ("open", "high", "low", "close"):
+                            if r.get(key) is not None:
+                                r[key] = r[key] / 100
+                df = pd.DataFrame(rows)
+                if not df.empty:
+                    results[p.yahoo] = df
+            except Exception as e:  # noqa: BLE001 - 单代码失败不拖垮整批
+                # 记录首个失败原因, 避免全部落空时调用方拿到空结果却无 reason 可感知
+                if first_err is None:
+                    first_err = (
+                        f"{p.yahoo}: {str(e).strip() or type(e).__name__}"
+                    )
+                if _is_hist_timeout(e):
+                    # 超时几乎总是 Gateway 侧 HMDS 半死, 剩余代码也会各等 22s;
+                    # 记冷却并立即收手, 让调用方马上回落默认源。
+                    first_err = (
+                        f"{first_err}; IBKR 历史数据请求超时 (Gateway HMDS 可能异常, "
+                        "重启 IB Gateway 可恢复)"
+                    )
+                    _trip_history_fail(first_err)
+                    break
                 continue
-            # 显式区间优先; 否则按 months 回看至今 (months*31 与 orchestration
-            # 给 yfinance/akshare 的口径一致, 保证同一窗口各源数据可比)
-            if start_date:
-                start_d = date.fromisoformat(start_date)
-                end_d = date.fromisoformat(end_date) if end_date else date.today()
-            else:
-                end_d = date.today()
-                start_d = end_d - timedelta(days=max(months, 1) * 31)
-            rows = _ibkr_daily_bars(ib, qualified[0], start_d, end_d)
-            if not rows:
-                continue
-            # 与实时行情/持仓成本同口径: LSE 英镑柜台 (IBKR 报 GBP) 的日K
-            # 也是便士价, 不 ÷100 会让 kline 与 quote 相差 100 倍。
-            if _is_pence_quote(p.yahoo, getattr(qualified[0], "currency", "")):
-                for r in rows:
-                    for key in ("open", "high", "low", "close"):
-                        if r.get(key) is not None:
-                            r[key] = r[key] / 100
-            df = pd.DataFrame(rows)
-            if not df.empty:
-                results[p.yahoo] = df
-        except Exception as e:  # noqa: BLE001 - 单代码失败不拖垮整批
-            # 记录首个失败原因, 避免全部落空时调用方拿到空结果却无 reason 可感知
-            if first_err is None:
-                first_err = f"{p.yahoo}: {str(e).strip() or type(e).__name__}"
-            if _is_hist_timeout(e):
-                # 超时几乎总是 Gateway 侧 HMDS 半死, 剩余代码也会各等 22s;
-                # 记冷却并立即收手, 让调用方马上回落默认源。
-                first_err = (
-                    f"{first_err}; IBKR 历史数据请求超时 (Gateway HMDS 可能异常, "
-                    "重启 IB Gateway 可恢复)"
-                )
-                _trip_history_fail(first_err)
-                break
-            continue
-    return results, first_err
+        return results, first_err
 
 
 #: IBKR IDEALPRO 没有在岸 CNY, CNY 对只挂牌离岸 CNH (USD.CNH/CNH.HKD 等)。
@@ -1160,50 +1253,68 @@ def get_fx_rate_ibkr(
     if hit is not None and time.time() < hit[0]:
         return None, hit[1]
     cfg = cfg or load_config()
-    ib = _get_client(cfg)
-    if ib is None:
-        reason = _unavailable[0] if _unavailable else "不可用"
+    with _io_lock:
+        ib = _get_client(cfg)
+        if ib is None:
+            reason = _unavailable[0] if _unavailable else "不可用"
+            return None, reason
+        m = _ib_module()
+        a, b = _fx_currency(src), _fx_currency(dst)
+        if a == b:
+            return 1.0, None
+        rate, reason, status = _fx_quote(ib, m, a, b)
+        if rate is None and status != "no_data" and a != "USD" and b != "USD":
+            # 交叉盘: 如 EUR/CNY = EUR/USD × USD/CNH (IDEALPRO 不挂牌所有直盘)。
+            r1, why1, st1 = _fx_quote(ib, m, a, "USD")
+            r2, why2, st2 = _fx_quote(ib, m, "USD", b)
+            if r1 is not None and r2 is not None:
+                rate, reason, status = r1 * r2, None, "ok"
+            elif "no_data" in (st1, st2):
+                status = "no_data"
+                reason = why1 if st1 == "no_data" else why2
+            elif "no_contract" in (st1, st2):
+                status = "no_contract"
+                reason = f"{a}/{b} 及经 USD 交叉均无合约"
+        if rate is not None and math.isfinite(rate) and rate > 0:
+            return rate, None
+        if rate is not None:
+            reason, status = "FX 价格无效", "no_data"
+        reason = reason or "FX 不可用"
+        if status in ("no_data", "no_contract"):
+            ttl = _FX_NO_DATA_TTL if status == "no_data" else _FX_NO_CONTRACT_TTL
+            with _fx_fail_lock:
+                if len(_fx_fail_until) > 256:
+                    _fx_fail_until.clear()
+                _fx_fail_until[key] = (time.time() + ttl, reason)
         return None, reason
-    m = _ib_module()
-    a, b = _fx_currency(src), _fx_currency(dst)
-    if a == b:
-        return 1.0, None
-    rate, reason, status = _fx_quote(ib, m, a, b)
-    if rate is None and status != "no_data" and a != "USD" and b != "USD":
-        # 交叉盘: 如 EUR/CNY = EUR/USD × USD/CNH (IDEALPRO 不挂牌所有直盘)。
-        r1, why1, st1 = _fx_quote(ib, m, a, "USD")
-        r2, why2, st2 = _fx_quote(ib, m, "USD", b)
-        if r1 is not None and r2 is not None:
-            rate, reason, status = r1 * r2, None, "ok"
-        elif "no_data" in (st1, st2):
-            status = "no_data"
-            reason = why1 if st1 == "no_data" else why2
-        elif "no_contract" in (st1, st2):
-            status = "no_contract"
-            reason = f"{a}/{b} 及经 USD 交叉均无合约"
-    if rate is not None and math.isfinite(rate) and rate > 0:
-        return rate, None
-    if rate is not None:
-        reason, status = "FX 价格无效", "no_data"
-    reason = reason or "FX 不可用"
-    if status in ("no_data", "no_contract"):
-        ttl = _FX_NO_DATA_TTL if status == "no_data" else _FX_NO_CONTRACT_TTL
-        with _fx_fail_lock:
-            if len(_fx_fail_until) > 256:
-                _fx_fail_until.clear()
-            _fx_fail_until[key] = (time.time() + ttl, reason)
-    return None, reason
 
 
 def fetch_positions(cfg: dict | None = None) -> list:
+    """读取当前账户股票持仓.
+
+    复用的长连接里 ``ib.positions()`` 只是连接建立时那份缓存, 用户之后在
+    TWS/手机端调仓不会自动更新; 每次都重新 reqPositions 拉一份最新快照,
+    避免 UI 长时间运行时导入到过期持仓。
+    """
     cfg = cfg or load_config()
-    ib = _get_client(cfg)
-    if ib is None:
-        reason = _unavailable[0] if _unavailable else "不可用"
-        raise RuntimeError(f"IBKR 不可用: {reason}")
-    return [
-        pos for pos in ib.positions() if getattr(pos.contract, "secType", "") == "STK"
-    ]
+    with _io_lock:
+        ib = _get_client(cfg)
+        if ib is None:
+            reason = _unavailable[0] if _unavailable else "不可用"
+            raise RuntimeError(f"IBKR 不可用: {reason}")
+        try:
+            req = getattr(ib, "reqPositions", None)
+            positions = req() if callable(req) else ib.positions()
+        except Exception as e:  # noqa: BLE001 - 统一转可读错误
+            detail = str(e).strip() or type(e).__name__
+            raise RuntimeError(f"IBKR 持仓查询失败: {detail}") from e
+        if positions is None:
+            positions = ib.positions()
+        return [
+            pos
+            for pos in positions
+            if getattr(getattr(pos, "contract", None), "secType", "") == "STK"
+        ]
 
 
 def positions_to_rows(positions) -> tuple[list[dict], list[str]]:

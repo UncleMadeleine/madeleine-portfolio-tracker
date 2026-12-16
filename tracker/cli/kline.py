@@ -1,4 +1,4 @@
-"""kline 子命令: K线蜡烛图 (交互式 HTML + 摘要, 含成交量/均线/周月K)."""
+"""kline 子命令: K线蜡烛图 (HTML/PNG + 摘要, 含成交量/均线/周月K)."""
 
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ def _cmd_ratio_kline(args, p, df) -> None:
 
 
 def cmd_kline(args) -> None:
-    """生成 K线蜡烛图 HTML + 终端摘要, 支持 --json; 宽松输入自动搜索回退."""
+    """生成 K线蜡烛图 HTML/PNG + 终端摘要, 支持 --json; 宽松输入自动搜索回退."""
     p = _resolve_or_fail(args.symbol)
     if p.yahoo != args.symbol.strip().upper():
         # 归一化提示走 stderr: --json 的 stdout 必须纯净 (周期降级提示与

@@ -25,7 +25,7 @@ Madeleine Portfolio Tracker 是一款**本地优先**的投资组合追踪工具
 - **自选股阈值提醒** — 价格 / 市净率 (PB) / 总市值 (mcap) / TTM 股息率四指标基准，两级上限/下限，触发分级，距离预测；`--yield` 可给整张自选表补 TTM 股息率列；TTM 取数链直接复用「实时行情」的源顺序（IBKR / 长桥 / Yahoo / EODHD；东财快照没有股息率字段会自动跳过）
 - **长桥 (LongPort) 行情接入** — 可选行情/历史/持仓源（OAuth 登录；优先新 `longbridge` SDK，旧 `longport` 自动回退），自带 PB (calc_indexes 实时口径) 反推每股净资产，失败自动回退默认数据源
 - **EODHD 付费源 (BYOK)** — 自备 token 的增强源：历史 K 线默认在 yfinance 之前（拆股+分红复权），实时行情默认仅在默认源失败时兜底（`quotes=primary` 时走 `s=` 批量，每批 15 个代码）；PB/市值可用 EODHD fundamentals 补/替换 yfinance；LSE 便士折算、`.IL` 豁免、按交易所映射 EODHD ticker；未配置 token 时完全不影响免费链路
-- **K 线蜡烛图** — 日K / 周K / 月K，MA 均线，成交量，MACD / RSI / KDJ / 布林带，滑动模式默认加载上市以来全量历史
+- **K 线蜡烛图** — 日K / 周K / 月K，MA 均线，成交量，MACD / RSI / KDJ / 布林带，滑动模式默认加载上市以来全量历史；CLI 除交互式 HTML 外也支持直接导出 PNG (`--png` 或 `-o 文件名.png`)
 - **宏观/风险指数K线** — 独立 IX.<KEY> 代码规范（美元指数 / VIX / 沪深 300 / 商品期货主力连续（黄金·白银·鸡蛋·豆粕·豆一·豆二·生猪·碳酸锂）/ COMEX 黄金·白银与 WTI·布伦特原油 / 金银比 IX.GOLDSILVER·金油比 IX.GOLDOIL 派生指数 / 美债 2 年期与 10Y-2Y·10Y-3M 倒挂利差（FRED 日频，完整历史）/ 美国信用利差 IG·BBB·HY·CCC OAS（FRED 日频，约 3 年滚动窗口）/ 铀现货与长协价（Cameco 月度 U3O8）/ 水泥网建材指数 / 恒生官网港股指数（恒生指数·国企·恒生科技·红筹·恒生综合·恒指波幅 等共 12 个）/ 恒生AH股溢价指数 / 现成股债性价比沪深300股债利差 IX.CSI300_ERP·标普500 ERP IX.SP500_ERP 等，共 66 个，`index-kline --list` 可查全部），独立页面与 `index-kline` 子命令，独立 provider 源链；金银比/金油比可直接当作指数查询，也可叠加在其它指数K线上（左侧独立纵轴）；IG/BBB/HY/CCC OAS 信用利差同样可作为叠加指标画在任意指数K线上（FRED 日频、单位百分点，CDS 的免费代理，约 3 年滚动窗口）；两条 ERP 序列由数据源直接给出（非两条腿拼装）：沪深300 日频来自乐咕乐股，标普500 月频来自 eco3min CSV，均可直接查询或叠加（单位百分点，可为负，0 线为股债平衡线）
 - **多股对比** — 任意代码同坐标系折线对比，归一化（起点=100）跨币种跨量级比较
 - **财经日历** — 持仓/自选的本月与下月财报、预约披露、除权除息/派息事件（yfinance 单票 + akshare 整批，长桥可选兜底），独立页面与 `calendar` 子命令；支持导出 iCalendar (`.ics`) 到 Apple 日历 / Google Calendar / Outlook；A股只请求窗口内可能命中的报表期、按范围跳过无关板块，取数并发执行；首屏先展示磁盘缓存并后台刷新，服务进程内置保温线程按默认范围周期预热缓存，冷启动带 A股整批/海外单票进度条
@@ -329,14 +329,18 @@ K线页支持两种输入方式：
 - **双层缓存**：SQLite 磁盘缓存 30 分钟（`cache info` 可查看），页面另有内存缓存；CLI `--refresh` 强制刷新
 - **强制刷新**：页面「强制刷新」按钮 / CLI `--refresh`（`quote`/`kline`/`compare`/`calendar`）会清对应页面缓存、跳过对应磁盘缓存（行情/K线/日历/市值），并穿透基本面/汇率历史等负缓存；显式指定 `--akshare`/`--ibkr`/`--longport`/`--crypto-source` 时也会清掉进程内负缓存，立即用新源重试；基本面页的估值快照/历史 PE/PB 与内联 AH 溢价随「强制刷新」一起更新；单只查询页只失效当前代码的页面缓存，不影响其它代码。数据源偶发失败后可立即重试，不必等缓存或 6h 负缓存过期
 
-CLI 导出的独立 HTML 用 **plotly**：
+CLI 导出的独立 HTML 用 **plotly**；PNG 用 **Pillow** 直接渲染（无需浏览器/kaleido，`--png` 或 `-o 文件名.png`，同样支持 `index-kline` / `compare`）：
 
 ```bash
 python -m tracker.cli kline AAPL --months 12            # 生成 var/kline_AAPL.html
+python -m tracker.cli kline AAPL --png                  # 生成 var/kline_AAPL.png
+python -m tracker.cli kline AAPL -o chart.png           # 指定输出文件 (扩展名自动识别 PNG)
 python -m tracker.cli kline 600519.SS --ma 5,10,20,60   # 自定义均线
 python -m tracker.cli kline 0700.HK --period weekly --open  # 周K + 自动打开浏览器
 python -m tracker.cli kline 0700.HK --ratio NPN.JO      # 比值K线: 腾讯 ÷ 南非报业
 python -m tracker.cli kline 0700.HK --ratio NPN.JO --ratio-fx  # 跨币种按历史汇率调整
+python -m tracker.cli index-kline IX.DXY --png          # 指数K线 PNG
+python -m tracker.cli compare AAPL NVDA --png           # 对比图 PNG
 ```
 
 比值 K 线的 `--json` 输出仍是标准 OHLC 结构（`data[].open/high/low/close`），
@@ -499,10 +503,10 @@ tracker/
 │   ├── export.py         组合快照导出（csv/json/md）
 │   ├── fx.py             汇率
 │   ├── history.py        历史价格
-│   ├── kline.py          K线 / 比值K线 HTML + 摘要（--json 输出数据）
-│   ├── compare.py        多股走势/市值对比（归一化折线, --raw 原价, --ratio 比例线, --metric mcap 市值, --json 出序列）
+│   ├── kline.py          K线 / 比值K线 HTML/PNG + 摘要（--json 输出数据）
+│   ├── compare.py        多股走势/市值对比（归一化折线, --raw 原价, --ratio 比例线, --metric mcap 市值, --json 出序列, --png 出图）
 │   ├── search.py         代码/名称搜索 → 规范代码
-│   ├── index_kline.py    指数K线 HTML + 摘要（IX.<KEY>, --json / --list）
+│   ├── index_kline.py    指数K线 HTML/PNG + 摘要（IX.<KEY>, --json / --list）
 │   ├── importer.py       统一导入（import ibkr / longport / wallet / file, 追加/覆盖）
 │   ├── sync.py           IBKR 持仓同步（兼容入口 → import ibkr, 缺省追加合并）
 │   ├── wallet.py         链上钱包导入（兼容入口 → import wallet, 缺省只查询不写盘）
@@ -537,6 +541,7 @@ tracker/
 ├── charting.py         K线渲染门面（再导出，保持既有 API）
 ├── charting_core.py    OHLC 清洗 / 均线 / 技术指标 / 重采样 / 摘要（无 plotly）
 ├── charting_plotly.py  plotly 蜡烛图与 CLI HTML 导出（plotly 惰性导入）
+├── charting_png.py     CLI PNG 导出（Pillow 惰性导入，不依赖 plotly/kaleido）
 ├── charting_payload.py lightweight-charts 页面 payload（K线/对比/比例线/比值K线/加密货币）
 ├── ah_premium.py       AH 溢价率（A+H 股票对目录 / A/H+历史汇率对齐 / 溢价曲线与摘要, 基本面页 A+H 股票自动附加）
 ├── valuation.py        估值指标（PE/PB/股息率(TTM+前瞻)快照 + A股/港股/美股历史 PE/PB 曲线, 6h 内存+磁盘缓存; A/H 失败时东财实时兜底, 其它市场 EODHD 兜底; TTM 股息率批量供自选使用）
@@ -1024,7 +1029,7 @@ A **local-first** portfolio tracker supporting **A-shares / B-shares / Beijing S
 - **LongPort integration** — optional quotes/history/positions source (OAuth login), silent fallback to default sources
 - **EODHD BYOK (optional paid source)** — bring your own token; EOD history primary by default (split+dividend adjusted), quotes fallback-only by default (`quotes=primary` batches 15 symbols per `s=` request); PB/market-cap can use EODHD fundamentals (`fundamentals=fallback` fills only missing fields); LSE pence handling, per-exchange ticker mapping, zero impact when unconfigured
 - **Optional WebDAV sync** — keep `portfolio.json` / `watchlist.json` on a WebDAV directory (Nextcloud, Synology, etc.) and share them across devices; ETag-conditional pull/push, local cache fallback when offline, and conflict archives instead of silent overwrites. Disabled by default (`webdav.json`), with `tracker webdav status|pull|push`
-- **K-line charts** — daily/weekly/monthly, MA overlays, volume, MACD/RSI/KDJ/Bollinger; slide mode loads full listing history by default; **ratio K-line** (symbol ÷ denominator as OHLC candles, optional history-FX adjustment)
+- **K-line charts** — daily/weekly/monthly, MA overlays, volume, MACD/RSI/KDJ/Bollinger; slide mode loads full listing history by default; **ratio K-line** (symbol ÷ denominator as OHLC candles, optional history-FX adjustment); CLI also exports PNG directly (`--png` / `-o chart.png`) alongside interactive HTML
 - **Macro/risk index K-lines** — dedicated `IX.<KEY>` symbol space (USD index, VIX, CSI 300, commodity main-continuous futures — gold, silver, eggs, soybean meal, soybeans, hogs, lithium carbonate — COMEX gold/silver and WTI/Brent crude, derived gold/silver `IX.GOLDSILVER` and gold/oil `IX.GOLDOIL` indices (two-leg ratio, point-only), uranium spot/long-term (Cameco monthly), US Treasury curve/inversion spreads and IG/BBB/HY/CCC OAS credit spreads (FRED daily), ready-made equity risk premium `IX.CSI300_ERP` (legulegu, daily) and `IX.SP500_ERP` (eco3min CSV, monthly), cement indices, ...), separate page & `index-kline` subcommand, dedicated provider source chain; the ratio indices can be queried directly or overlaid on another index on a separate left price axis; ERP series are supplied directly by their providers (no two-leg assembly), may go negative, and use a zero reference line
 - **Multi-symbol comparison** — same-coordinate overlay normalized to 100, optional ratio line with history-FX adjustment; plus a crypto-only sub-tab on the K-line page (independent per-coin candle panes, raw prices, shared time axis)
 - **Fundamentals** — search any supported stock (A-share / Beijing SE / HK / US / AU / GB / JP / KR …) by code or name: latest PE(TTM), PB, TTM and forward dividend yield, and 5-year average yield, plus historical PE/PB curves and percentile (Baidu via akshare); when the stock is an A+H dual listing, an AH-premium block is appended automatically: A-share close ÷ (H-share close × historical FX) − 1, 0% parity reference line, range high/low/mean/percentile summary (same `/fundamentals` page)

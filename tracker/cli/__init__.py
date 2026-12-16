@@ -12,7 +12,7 @@
   export    导出投资组合快照为 CSV / JSON / Markdown 报表
   fx        汇率查询
   history   历史价格 (近 N 个月)
-  kline     K线蜡烛图 (交互式 HTML + 摘要, 含成交量/均线/周月K)
+  kline     K线蜡烛图 (HTML/PNG + 摘要, 含成交量/均线/周月K)
   search    代码/名称搜索 → 规范代码 (结果可直接喂 kline/compare/quote)
   compare   多股走势/市值对比 (归一化折线 --metric mcap 可切市值; --json 出序列)
   import    统一持仓导入 (ibkr / longport / wallet / file, 追加合并或 --overwrite 覆盖)

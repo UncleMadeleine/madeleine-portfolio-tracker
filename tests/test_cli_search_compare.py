@@ -364,3 +364,24 @@ def test_compare_cli_ratio_requires_compared_codes(compare_env, capsys):
             "--json",
         )
     assert e.value.code == 2
+
+
+def test_compare_cli_png(compare_env, capsys, tmp_path):
+    """compare --png / -o *.png 输出对比图 PNG (不依赖 plotly/kaleido)."""
+    out_file = tmp_path / "cmp.png"
+    out = _run(
+        capsys,
+        "compare",
+        "AAPL",
+        "NVDA",
+        "--months",
+        "3",
+        "--ratio",
+        "AAPL",
+        "NVDA",
+        "--png",
+        "-o",
+        str(out_file),
+    )
+    assert out_file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert "PNG" in out and str(out_file) in out

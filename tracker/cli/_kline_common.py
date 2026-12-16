@@ -1,4 +1,4 @@
-"""kline / index-kline 子命令共用的终端摘要、JSON 与 HTML 输出."""
+"""kline / index-kline 子命令共用的终端摘要、JSON 与 HTML/PNG 输出."""
 
 from __future__ import annotations
 
@@ -8,7 +8,21 @@ from pathlib import Path
 import pandas as pd
 
 from .. import charting
-from ._common import _finish_with_error, _print_json, _records, atomic_write_text
+from ._common import (
+    _finish_with_error,
+    _print_json,
+    _records,
+    atomic_write_bytes,
+    atomic_write_text,
+)
+
+
+def output_is_png(args) -> bool:
+    """CLI 图表输出是否为 PNG: --png 显式开关或 -o 以 .png 结尾."""
+    if getattr(args, "png", False):
+        return True
+    out = getattr(args, "output", None)
+    return bool(out) and str(out).lower().endswith(".png")
 
 
 def _fmt_vol(v) -> str:
@@ -43,14 +57,14 @@ def output_kline(
     reference: float | None = None,
     reference_label: str | None = None,
 ) -> None:
-    """统一处理周期降级、摘要、JSON、HTML 写出与浏览器打开.
+    """统一处理周期降级、摘要、JSON、HTML/PNG 写出与浏览器打开.
 
     调用方只负责解析代码并取到 df; 两个 CLI 的输出格式与错误口径保持一致。
 
     resolved_period: 调用方已确定生效周期 (如比值K线需取两标的中较粗的
         原生粒度), 传入后不再按 df 推断, 也不再重复重采样。
     file_stem: 默认文件名中的代码部分 (默认 p.yahoo, 点号转下划线);
-        比值K线传入「分子_分母」避免覆盖单只 K 线的 HTML。
+        比值K线传入「分子_分母」避免覆盖单只 K 线的 HTML/PNG。
     allow_nonpositive: 允许 0/负值 (利率与利差序列, 如 10Y-2Y 倒挂为负)。
     reference / reference_label: 主图水平参考线 (如利差的 0 倒挂分界)。
     """
@@ -126,31 +140,51 @@ def output_kline(
         f" ({summary['period_low_date']})"
     )
 
-    fig = charting.build_candlestick_fig(
-        df,
-        title,
-        currency=currency,
-        mas=mas,
-        show_volume=show_volume,
-        period=period,
-        allow_nonpositive=allow_nonpositive,
-        reference=reference,
-        reference_label=reference_label,
-    )
     stem = file_stem or p.yahoo.replace(".", "_")
+    png = output_is_png(args)
+    ext = "png" if png else "html"
     out = (
         Path(args.output)
         if args.output
-        else default_dir / f"{output_prefix}_{stem}.html"
+        else default_dir / f"{output_prefix}_{stem}.{ext}"
     )
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         if out.is_dir():
             _finish_with_error(f"输出路径是一个目录, 请指定文件: {out}")
-        atomic_write_text(out, charting.fig_to_html(fig))
+        if png:
+            try:
+                payload = charting.candlestick_png(
+                    df,
+                    title,
+                    currency=currency,
+                    mas=mas,
+                    show_volume=show_volume,
+                    period=period,
+                    allow_nonpositive=allow_nonpositive,
+                    reference=reference,
+                    reference_label=reference_label,
+                )
+            except ImportError as e:
+                _finish_with_error(str(e))
+            atomic_write_bytes(out, payload)
+        else:
+            fig = charting.build_candlestick_fig(
+                df,
+                title,
+                currency=currency,
+                mas=mas,
+                show_volume=show_volume,
+                period=period,
+                allow_nonpositive=allow_nonpositive,
+                reference=reference,
+                reference_label=reference_label,
+            )
+            atomic_write_text(out, charting.fig_to_html(fig))
     except OSError as e:
         _finish_with_error(f"{noun}写入失败: {out} ({e})")
-    print(f"\n✅ {noun}已生成: {out}")
+    kind = " (PNG)" if png else ""
+    print(f"\n✅ {noun}{kind}已生成: {out}")
     if args.open_browser:
         import webbrowser
 

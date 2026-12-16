@@ -13,7 +13,7 @@ VAR_DIR = var_dir()
 
 
 def cmd_index_kline(args) -> None:
-    """生成指数K线蜡烛图 HTML + 终端摘要, 支持 --json."""
+    """生成指数K线蜡烛图 HTML/PNG + 终端摘要, 支持 --json."""
     if not args.symbol:
         _finish_with_error(
             "请指定指数代码 (IX.<KEY>), 如 index-kline IX.DXY; --list 查看目录"

@@ -531,7 +531,7 @@ def _add_kline_parser(sub: argparse.ArgumentParser) -> None:
     # ---- kline ----
     p_k = _subparser(sub, 
         "kline",
-        help="K线蜡烛图 (生成交互式 HTML, 含成交量/均线)",
+        help="K线蜡烛图 (交互式 HTML 或 PNG, 含成交量/均线)",
         epilog=(
             "示例:\n"
             "  tracker kline AAPL                              # 日K + 成交量 + MA5/20/60\n"
@@ -540,6 +540,7 @@ def _add_kline_parser(sub: argparse.ArgumentParser) -> None:
             "  tracker kline AAPL --no-volume --open            # 无成交量 + 浏览器打开\n"
             "  tracker kline 0700.HK --ratio NPN.JO             # 比值K线: 腾讯 ÷ 南非报业\n"
             "  tracker kline 0700.HK --ratio NPN.JO --ratio-fx  # 跨币种按历史汇率调整\n"
+            "  tracker kline AAPL --png                         # 导出 PNG (var/kline_AAPL.png)\n"
         ),
     )
     p_k.add_argument(
@@ -578,7 +579,12 @@ def _add_kline_parser(sub: argparse.ArgumentParser) -> None:
         "--output",
         "-o",
         default=None,
-        help="HTML 输出路径 (默认 var/kline_<代码>.html)",
+        help="输出路径 (默认 var/kline_<代码>.html; .png 结尾自动输出 PNG)",
+    )
+    p_k.add_argument(
+        "--png",
+        action="store_true",
+        help="输出 PNG 图片 (默认 var/kline_<代码>.png; 也可用 -o 文件名.png)",
     )
     p_k.add_argument(
         "--open",
@@ -668,7 +674,7 @@ def _add_compare_parser(sub: argparse.ArgumentParser) -> None:
     # ---- compare ----
     p_cmp = _subparser(sub, 
         "compare",
-        help="多股走势/市值对比 (--metric mcap 切市值; --json 出序列, 默认出交互式 HTML)",
+        help="多股走势/市值对比 (--metric mcap 切市值; --json 出序列, 默认出交互式 HTML/PNG)",
         epilog=(
             "示例:\n"
             "  tracker compare AAPL 0700.HK 600519.SS          # 归一化对比 (起点=100)\n"
@@ -679,6 +685,7 @@ def _add_compare_parser(sub: argparse.ArgumentParser) -> None:
             "                                                 # 额外画比例线 (默认原币比值; --ratio-fx 汇率调整)\n"
             "  tracker compare 0700.HK 600519.SS --metric mcap  # 市值对比 (统一折算基础货币)\n"
             "  tracker compare AAPL NVDA --metric mcap --currency USD  # 市值对比指定折算币种\n"
+            "  tracker compare AAPL NVDA --png                  # 导出 PNG 对比图\n"
         ),
     )
     p_cmp.add_argument(
@@ -728,7 +735,12 @@ def _add_compare_parser(sub: argparse.ArgumentParser) -> None:
         "--output",
         "-o",
         default=None,
-        help="HTML 输出路径 (默认 var/compare_<代码>.html)",
+        help="输出路径 (默认 var/compare_<代码>.html; .png 结尾自动输出 PNG)",
+    )
+    p_cmp.add_argument(
+        "--png",
+        action="store_true",
+        help="输出 PNG 图片 (默认 var/compare_<代码>.png)",
     )
     p_cmp.add_argument(
         "--open",
@@ -751,6 +763,7 @@ def _add_index_kline_parser(sub: argparse.ArgumentParser) -> None:
             "  tracker index-kline IX.GOLDSILVER --months 24\n"
             "  tracker index-kline IX.URANIUM --months 60\n"
             "  tracker index-kline IX.CSI300 --list\n"
+            "  tracker index-kline IX.DXY --png                 # 导出 PNG\n"
         ),
     )
     p_ik.add_argument(
@@ -780,7 +793,12 @@ def _add_index_kline_parser(sub: argparse.ArgumentParser) -> None:
         "--output",
         "-o",
         default=None,
-        help="HTML 输出路径 (默认 var/index_kline_<代码>.html)",
+        help="输出路径 (默认 var/index_kline_<代码>.html; .png 结尾自动输出 PNG)",
+    )
+    p_ik.add_argument(
+        "--png",
+        action="store_true",
+        help="输出 PNG 图片 (默认 var/index_kline_<代码>.png)",
     )
     p_ik.add_argument(
         "--open",

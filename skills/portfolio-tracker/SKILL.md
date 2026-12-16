@@ -45,11 +45,11 @@ tracker-ui          # pip 安装后起 Streamlit 页面 (等价 streamlit run tr
 | `portfolio` | 持仓管理 list/add/remove/set-base | `portfolio list`, `portfolio add AAPL --quantity 10 --avg-cost 180`, `portfolio set-base USD` |
 | `fx` | 汇率 | `fx USD CNY` |
 | `history` | 历史价格 | `history AAPL --months 12` |
-| `kline` | K线蜡烛图 (HTML+摘要); `--ratio 分母` 出比值K线 | `kline AAPL --months 6 --ma 5,20,60`, `kline 0700.HK --period weekly --open`, `kline 0700.HK --ratio NPN.JO --ratio-fx` (腾讯÷南非报业, 跨币种按历史汇率), `--json` 出数据, `--refresh` 强刷 |
+| `kline` | K线蜡烛图 (HTML/PNG+摘要); `--ratio 分母` 出比值K线 | `kline AAPL --months 6 --ma 5,20,60`, `kline 0700.HK --period weekly --open`, `kline AAPL --png` / `-o chart.png` 导出 PNG, `kline 0700.HK --ratio NPN.JO --ratio-fx` (腾讯÷南非报业, 跨币种按历史汇率), `--json` 出数据, `--refresh` 强刷 |
 | `calendar` | 财报/重大事件日历 (持仓+自选) | `calendar`, `calendar --months 3 --json`, `calendar --watchlist 科技`, `--longport` 开长桥兜底, `--refresh` 强刷 |
 | `search` | 代码/名称搜索→规范代码 | `search 腾讯 --json`, `search 700 --limit 5`, `search AAPL --exact` |
-| `compare` | 多股走势对比 (归一化) | `compare AAPL 0700.HK 600519.SS`, `compare AAPL NVDA --json`, `--raw` 不归一化 (原币种), `--ratio 分子 分母` 额外画比例线 (默认原币比值, `--ratio-fx` 历史汇率调整), `--metric mcap` 市值对比 (统一折算 `--currency`, 缺省组合基础货币), `--refresh` 强制刷新 (含比例线汇率缓存) |
-| `index-kline` | 宏观/风险指数K线 (IX.<KEY>) | `index-kline IX.DXY --months 12`, `index-kline IX.CSI300 --list` (指数默认无成交量副图, `--volume` 才显示) |
+| `compare` | 多股走势对比 (归一化) | `compare AAPL 0700.HK 600519.SS`, `compare AAPL NVDA --json`, `--raw` 不归一化 (原币种), `--ratio 分子 分母` 额外画比例线 (默认原币比值, `--ratio-fx` 历史汇率调整), `--metric mcap` 市值对比 (统一折算 `--currency`, 缺省组合基础货币), `--png` 导出 PNG, `--refresh` 强制刷新 (含比例线汇率缓存) |
+| `index-kline` | 宏观/风险指数K线 (IX.<KEY>) | `index-kline IX.DXY --months 12`, `index-kline IX.DXY --png`, `index-kline IX.CSI300 --list` (指数默认无成交量副图, `--volume` 才显示) |
 | `import` | 统一持仓导入 (ibkr/longport/wallet/file) | `import ibkr --dry-run`, `import longport --dry-run`, `import wallet eth 0x... --dry-run`, `import file 持仓.csv --dry-run` |
 | `longport-login` | 长桥 OAuth 登录 (浏览器授权) | `longport-login` (token 由 SDK 缓存于 ~/.longbridge/openapi/tokens/<client_id>, 旧 SDK 为 ~/.longport/..., 自动刷新), `longport-login --json` 只出授权 URL (供脚本), `-o <文件>` 写 URL 到文件 |
 | `eodhd` | EODHD BYOK 状态/连通性自检 | `eodhd status`, `eodhd status --json`, `eodhd test AAPL 0700.HK --json` (token 未配置时 status 说明原因, test 退出码 2) |

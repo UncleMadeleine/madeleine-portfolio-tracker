@@ -1,4 +1,4 @@
-"""compare 子命令: 多股走势对比 (归一化折线, --json 输出序列 / HTML 输出图表)."""
+"""compare 子命令: 多股走势对比 (归一化折线, --json 输出序列 / HTML/PNG 输出图表)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from pathlib import Path
 from .. import prices
 from ..paths import var_dir
 from ..search import resolve_symbol
-from ._common import _finish_with_error, _print_json
+from ._common import _finish_with_error, _print_json, atomic_write_bytes
+from ._kline_common import output_is_png
 
 # 对比图 HTML 默认输出目录 (数据目录 var/, 安装位置无关)
 VAR_DIR = var_dir()
@@ -119,9 +120,7 @@ def _build_ratio(
 
 
 def cmd_compare(args) -> None:
-    """多代码 K线收盘价对比: --json 出归一化序列, 默认出交互式 HTML."""
-    import webbrowser
-
+    """多代码 K线收盘价对比: --json 出归一化序列, 默认出交互式 HTML 或 PNG."""
     from .. import charting
 
     if len(args.symbols) < 2:
@@ -247,6 +246,75 @@ def cmd_compare(args) -> None:
         )
         return
 
+    label_head = "市值对比" if metric == "mcap" else "走势对比"
+    label_y = (
+        "归一化 (起点=100)"
+        if not args.raw
+        else (
+            (
+                f"市值 (亿 {target_ccy})"
+                if not mcap_fx_incomplete
+                else f"市值 (亿; 目标 {target_ccy}, 部分原币)"
+            )
+            if metric == "mcap"
+            else "收盘价 (各代码原币种)"
+        )
+    )
+    compare_title = (
+        f"{label_head} · 近 {args.months} 个月 · {period}"
+        + (
+            f" · 统一 {target_ccy}"
+            if metric == "mcap" and not mcap_fx_incomplete
+            else (f" · 目标 {target_ccy} (部分原币)" if metric == "mcap" else "")
+        )
+        + " · " + " vs ".join(codes)
+        + ("" if args.raw else " (起点=100)")
+    )
+    png = output_is_png(args)
+    if png:
+        ext = "png"
+        out = (
+            Path(args.output)
+            if args.output
+            else VAR_DIR
+            / (
+                f"compare_{'mcap_' if metric == 'mcap' else ''}"
+                f"{'-'.join(c[:6] for c in codes)}.{ext}"
+            )
+        )
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            if out.is_dir():
+                _finish_with_error(f"输出路径是一个目录, 请指定文件: {out}")
+            try:
+                payload = charting.compare_png(
+                    frames,
+                    period=period,
+                    raw=bool(args.raw),
+                    metric=metric,
+                    ratio=ratio_payload,
+                    title=compare_title,
+                    y_title=label_y,
+                )
+            except ImportError as e:
+                _finish_with_error(str(e))
+            atomic_write_bytes(out, payload)
+        except OSError as e:
+            _finish_with_error(f"对比图写入失败: {out} ({e})")
+        _print_compare_summary(
+            frames,
+            period,
+            metric,
+            mcap_meta,
+            target_ccy,
+            mcap_fx_incomplete,
+            mcap_original_currency_codes,
+            ratio_payload,
+            out,
+            args,
+        )
+        return
+
     # HTML: plotly 折线图; 默认归一化 (起点=100) 便于跨币种/量级, --raw 原币种收盘价
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
@@ -295,29 +363,8 @@ def cmd_compare(args) -> None:
             annotation_text="均值",
             annotation_position="top left",
         )
-    label_head = "市值对比" if metric == "mcap" else "走势对比"
-    label_y = (
-        "归一化 (起点=100)"
-        if not args.raw
-        else (
-            (
-                f"市值 (亿 {target_ccy})"
-                if not mcap_fx_incomplete
-                else f"市值 (亿; 目标 {target_ccy}, 部分原币)"
-            )
-            if metric == "mcap"
-            else "收盘价 (各代码原币种)"
-        )
-    )
     layout = dict(
-        title=f"{label_head} · 近 {args.months} 个月 · {period}"
-        + (
-            f" · 统一 {target_ccy}"
-            if metric == "mcap" and not mcap_fx_incomplete
-            else (f" · 目标 {target_ccy} (部分原币)" if metric == "mcap" else "")
-        )
-        + " · " + " vs ".join(codes)
-        + ("" if args.raw else " (起点=100)"),
+        title=compare_title,
         template="plotly_white",
         yaxis_title=label_y,
         hovermode="x unified",
@@ -354,7 +401,38 @@ def cmd_compare(args) -> None:
         # 目录/坏父路径/只读: 与 report/export 同口径给可读错误 + 退出码,
         # 而不是 IsADirectoryError 裸 traceback
         _finish_with_error(f"对比图写入失败: {out} ({e})")
-    # 终端摘要: 区间涨跌 (+ 市值模式的最新市值与口径)
+    _print_compare_summary(
+        frames,
+        period,
+        metric,
+        mcap_meta,
+        target_ccy,
+        mcap_fx_incomplete,
+        mcap_original_currency_codes,
+        ratio_payload,
+        out,
+        args,
+    )
+
+
+def _print_compare_summary(
+    frames,
+    period,
+    metric,
+    mcap_meta,
+    target_ccy,
+    mcap_fx_incomplete,
+    mcap_original_currency_codes,
+    ratio_payload,
+    out,
+    args,
+) -> None:
+    """终端摘要: 区间涨跌 (+ 市值模式的最新市值与口径) + 生成结果."""
+    import webbrowser
+
+    from .. import charting
+
+    label_head = "市值对比" if metric == "mcap" else "走势对比"
     mcap_mod = None
     if metric == "mcap":
         from .. import mcap as mcap_mod  # noqa: F811  本地别名供摘要格式化
@@ -408,7 +486,8 @@ def cmd_compare(args) -> None:
             f" · 均值 {mean:.{ratio_payload['precision']}f}"
             f" · 较均值 {dev:+.2f}%{fx_txt}"
         )
-    print(f"\n✅ 对比图已生成: {out}")
+    kind = " (PNG)" if str(out).lower().endswith(".png") else ""
+    print(f"\n✅ 对比图{kind}已生成: {out}")
     if args.open_browser:
         webbrowser.open(out.resolve().as_uri())
         print("已在浏览器中打开。")

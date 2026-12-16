@@ -55,6 +55,11 @@ from .charting_plotly import (  # noqa: F401 - 兼容再导出
     fig_to_html,
 )
 
+from .charting_png import (  # noqa: F401 - 兼容再导出 (Pillow 惰性导入)
+    candlestick_png,
+    compare_png,
+)
+
 from .charting_payload import (  # noqa: F401 - 兼容再导出
     _lwc_source,
     KLINE_COMPONENT_HTML,
@@ -97,6 +102,8 @@ __all__ = [
     "RSI_COLOR",
     "available_periods",
     "build_candlestick_fig",
+    "candlestick_png",
+    "compare_png",
     "build_ratio_ohlc",
     "build_ratio_series",
     "calc_boll",

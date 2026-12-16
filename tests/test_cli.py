@@ -1747,3 +1747,61 @@ class TestKlineRatioCli:
         with pytest.raises(SystemExit) as exc:
             _run(capsys, "kline", "AAPL", "--ratio", "AAPL", "--json")
         assert exc.value.code == 2
+
+
+class TestKlinePngCli:
+    def test_kline_png_default_file(self, monkeypatch, capsys):
+        from tracker import prices
+        import tracker.cli.kline as kline_cli
+
+        monkeypatch.setattr(
+            prices, "get_ohlc", lambda s, **kw: _ratio_ohlc(s, 100.0)
+        )
+        out = _run(capsys, "kline", "AAPL", "--png")
+        path = kline_cli.VAR_DIR / "kline_AAPL.png"
+        assert path.exists()
+        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert "PNG" in out and str(path) in out
+
+    def test_kline_output_extension_png_auto_detect(self, monkeypatch, capsys, tmp_path):
+        from tracker import prices
+
+        monkeypatch.setattr(
+            prices, "get_ohlc", lambda s, **kw: _ratio_ohlc(s, 100.0)
+        )
+        out_file = tmp_path / "custom.png"
+        _run(capsys, "kline", "AAPL", "-o", str(out_file))
+        assert out_file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_kline_ratio_png(self, monkeypatch, capsys):
+        from tracker import prices
+        import tracker.cli.kline as kline_cli
+
+        frames = {"AAA": _ratio_ohlc("AAA", 100.0), "BBB": _ratio_ohlc("BBB", 10.0)}
+        monkeypatch.setattr(prices, "get_ohlc", lambda s, **kw: frames[s].copy())
+        _run(capsys, "kline", "AAA", "--ratio", "BBB", "--png")
+        path = kline_cli.VAR_DIR / "ratio_kline_AAA_BBB.png"
+        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_json_takes_precedence_over_png(self, monkeypatch, capsys):
+        from tracker import prices
+        import tracker.cli.kline as kline_cli
+
+        monkeypatch.setattr(
+            prices, "get_ohlc", lambda s, **kw: _ratio_ohlc(s, 100.0)
+        )
+        out = _run(capsys, "kline", "AAPL", "--json", "--png")
+        assert json.loads(out)["symbol"] == "AAPL"
+        assert not (kline_cli.VAR_DIR / "kline_AAPL.png").exists()
+
+    def test_index_kline_png(self, monkeypatch, capsys):
+        from tracker import prices
+        import tracker.cli.index_kline as ik_cli
+
+        monkeypatch.setattr(
+            prices, "get_index_history", lambda s, **kw: _ratio_ohlc(s, 100.0)
+        )
+        out = _run(capsys, "index-kline", "IX.DXY", "--png")
+        path = ik_cli.VAR_DIR / "index_kline_IX_DXY.png"
+        assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert "PNG" in out

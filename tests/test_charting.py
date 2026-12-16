@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import struct
 
 import numpy as np
 import pandas as pd
@@ -1169,3 +1170,61 @@ class TestChartingFixes:
             "2024-01-04",
         ]
         assert cc["axis"] == cp["axis"]
+
+
+class TestPngExport:
+    def test_candlestick_png_returns_valid_png(self):
+        data = charting.candlestick_png(
+            _mk_df(), "AAPL", currency="USD", mas="5,10"
+        )
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        width, height = struct.unpack(">II", data[16:24])
+        assert (width, height) == (2560, 1360)
+
+    def test_candlestick_png_options_are_tolerated(self):
+        """关成交量 / 非正数序列 / 参考线 / 中文标题都不能崩."""
+        df = _mk_df()
+        df["open"] = df["open"] - 105.0
+        df["high"] = df["high"] - 105.0
+        df["low"] = df["low"] - 105.0
+        df["close"] = df["close"] - 105.0
+        data = charting.candlestick_png(
+            df,
+            "IX.US10Y2Y",
+            title="美债利差",
+            show_volume=False,
+            allow_nonpositive=True,
+            reference=0.0,
+            reference_label="倒挂分界",
+        )
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+
+    def test_candlestick_png_empty_raises(self):
+        with pytest.raises(ValueError):
+            charting.candlestick_png(pd.DataFrame(), "AAPL")
+
+    def test_compare_png_supports_ratio_and_mixed_timezone(self):
+        df = _mk_df()
+        aware = df.copy()
+        aware["date"] = aware["date"].dt.tz_localize("Asia/Hong_Kong")
+        ratio = {
+            "name": "AAPL / MSFT",
+            "color": "#ff5da2",
+            "mean": 0.5,
+            "data": [
+                {"time": "2025-01-06", "value": 0.5},
+                {"time": "2025-01-21", "value": 0.55},
+            ],
+        }
+        data = charting.compare_png(
+            {"AAPL": df, "MSFT": aware},
+            period="weekly",
+            ratio=ratio,
+            title="走势对比",
+            y_title="归一化 (起点=100)",
+        )
+        assert data.startswith(b"\x89PNG\r\n\x1a\n")
+        w, h = struct.unpack(">II", data[16:24])
+        assert (w, h) == (2560, 1120)
+        with pytest.raises(ValueError):
+            charting.compare_png({}, title="x")

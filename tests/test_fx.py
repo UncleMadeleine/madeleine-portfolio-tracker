@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 import tracker.fx as fx
 
@@ -306,3 +307,60 @@ def test_stablecoin_fx_history_substituted(monkeypatch):
     df = fx.get_fx_history("USDT", "CNY", "2025-01-01")
     assert df is not None and df["close"].iloc[0] == 7.1
     assert seen == ["USDCNY=X"]  # 请求的就是 USD 直盘
+
+
+def test_cfets_parses_cny_base_reverse_quotes(monkeypatch):
+    """CFETS 的 CNY/KRW、CNY/MYR 反向报价行也要入表 (此前整行被忽略)."""
+    monkeypatch.setattr(fx, "_cfets_cache", (0.0, {}))
+    monkeypatch.setattr(fx, "_cfets_fail_until", 0.0)
+    df = pd.DataFrame(
+        {
+            "货币对": ["USD/CNY", "CNY/KRW", "CNY/MYR"],
+            "买报价": [6.70, 169.0, 0.60],
+            "卖报价": [6.72, 171.0, 0.62],
+        }
+    )
+
+    class FakeAk:
+        def fx_spot_quote(self, **kw):
+            return df
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "akshare", FakeAk())
+    table = fx._cfets_table()
+    assert table["KRW"] == pytest.approx(1 / 170.0)
+    assert table["MYR"] == pytest.approx(1 / 0.61)
+    assert fx.get_rate("KRW", "CNY") == pytest.approx(1 / 170.0)
+
+
+def test_cnh_cny_identity_without_network(monkeypatch):
+    """项目把 CNH 近似为 CNY: 两者换算恒等且历史汇率恒 1 (不查行情)."""
+    monkeypatch.setattr(
+        fx,
+        "_yahoo_pair_history",
+        lambda *a, **k: pytest.fail("CNH/CNY 不应发网络请求"),
+    )
+    assert fx.get_rate("CNH", "CNY") == 1.0
+    df = fx.get_fx_history("CNH", "CNY", "2025-01-01")
+    assert df is not None and list(df["close"]) == [1.0]
+
+
+def test_stablecoin_base_fx_cache_canonicalized(monkeypatch):
+    """base=USDT 写入的汇率缓存按 USD 落库, 数据健康按规范化币种读取可命中."""
+    from tracker import cache as cache_mod
+
+    cache_mod.clear_fx()
+    monkeypatch.setattr(
+        fx,
+        "_cfets_rate",
+        lambda s, d: 0.14 if (s, d) == ("CNY", "USD") else None,
+    )
+    rates, missing = fx.get_fx_rates("USDT", ["CNY"])
+    assert missing == []
+    assert rates["CNY"] == pytest.approx(0.14)
+    cached, _ = cache_mod.get_fx_cached("USD", ["CNY"])
+    assert cached["CNY"] == pytest.approx(0.14)
+    # 等价但不同字符串的请求返回恒等 1, 不依赖磁盘行
+    ident, _ = cache_mod.get_fx_cached("USDT", ["USD"])
+    assert ident["USD"] == 1.0

@@ -78,7 +78,7 @@ def output_kline(
         payload = {
             "symbol": p.yahoo,
             **(extra_json or {}),
-            "currency": p.currency,
+            "currency": currency if currency is not None else p.currency,
             "period": period,
             "months": args.months,
             "bars": len(df),

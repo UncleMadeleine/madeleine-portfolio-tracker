@@ -39,8 +39,8 @@ from .kline_state import (  # noqa: F401 - 兼容再导出
 )
 from .search_widget import render_symbol_search
 
-from tracker import charting, fx, mcap
-from tracker.symbols import parse, type_for_symbol
+from tracker import charting, fx, mcap, prices
+from tracker.symbols import type_for_symbol
 from tracker.util import normalize_dates as _naive_dates
 
 # TradingView lightweight-charts 组件 (st.components.v2, JS 不过 DOMPurify):
@@ -198,8 +198,8 @@ def _ratio_fx_frames(
     refresh: bool = False,
 ) -> tuple[pd.DataFrame | None, str, bool]:
     """比例/比值所需的历史汇率 (1 分母币种 → 分子币种), 返回 (df, pair, missing)."""
-    cur_num = parse(ratio_num).currency
-    cur_den = parse(ratio_den).currency
+    cur_num = prices.effective_currency(ratio_num)
+    cur_den = prices.effective_currency(ratio_den)
     fx_pair = f"{cur_den}{cur_num}"
     # 两个 frame 的 date 可能一个 tz-naive 一个 tz-aware (磁盘 OHLC 缓存
     # 往返回填的是字符串→naive, 个别源可能给 aware): 直接 min() 会抛
@@ -282,8 +282,8 @@ def _build_ratio_kline(
     fx_missing = False
     fx_adjusted = False
     if fx_adjust:
-        cur_num = parse(numerator).currency
-        cur_den = parse(denominator).currency
+        cur_num = prices.effective_currency(numerator)
+        cur_den = prices.effective_currency(denominator)
         if cur_num and cur_den and cur_num != cur_den:
             fx_df, fx_pair, fx_missing = _ratio_fx_frames(
                 frames, numerator, denominator, refresh=refresh
@@ -481,7 +481,9 @@ def render_compare_controls(
             ratio_num = r2.selectbox("比例线分子", sel, key="compare_ratio_num")
             ratio_den = r3.selectbox("比例线分母", sel, key="compare_ratio_den")
             try:
-                diff_ccy = parse(ratio_num).currency != parse(ratio_den).currency
+                diff_ccy = prices.effective_currency(
+                    ratio_num
+                ) != prices.effective_currency(ratio_den)
             except ValueError:
                 diff_ccy = False
             fx_adjust = r4.toggle(
@@ -737,7 +739,7 @@ def _render_slide_mode(
         df_all = kdf
 
     try:
-        kcur = parse(yahoo).currency
+        kcur = prices.effective_currency(yahoo)
     except ValueError:
         kcur = None
 
@@ -1093,7 +1095,7 @@ def render_kline_controls(
             st.rerun()
     kdf = st.session_state["kline_current_df"]
     try:
-        kcur = parse(yahoo).currency
+        kcur = prices.effective_currency(yahoo)
     except ValueError:
         kcur = None
 

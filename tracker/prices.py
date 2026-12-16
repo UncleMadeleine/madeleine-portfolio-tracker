@@ -17,7 +17,12 @@ from .providers.crypto import CryptoProvider  # noqa: F401
 from .providers.cn_stocks import CNStocksProvider  # noqa: F401
 from .providers.global_stocks import GlobalStocksProvider  # noqa: F401 - 再导出
 from .providers.orchestration import get_history, get_quotes
-from .symbols import index_allows_nonpositive, parse
+from .symbols import (
+    index_allows_nonpositive,
+    is_currency_code,
+    parse,
+    valuation_currency,
+)
 from . import cache as cache_mod
 
 __all__ = [
@@ -29,6 +34,7 @@ __all__ = [
     "ohlc_cache_key",
     "index_ohlc_cache_key",
     "get_index_history",
+    "effective_currency",
 ]
 
 
@@ -81,6 +87,26 @@ def get_quote(
     except Exception:
         orch.neg_mark(p.yahoo)
         raise
+
+
+def effective_currency(symbol: str) -> str:
+    """代码的展示/折算币种: 优先取本地行情缓存自报币种, 否则用代码规范推导.
+
+    parse(symbol).currency 对多柜台/多币种交易所只是市场默认值: 例如港股
+    美元柜台 (09070.HK → 9070.HK) parse 只能给 HKD, .L 的美元计价 ETF 给
+    GBP, .IL 的 USD GDR 给 GBP。行情缓存新鲜/陈旧期内已有数据源自报币种时
+    以它为准 (K线标签、比值汇率调整与行情表币种保持一致); 无缓存时回退静态
+    推导, 不额外发网络请求。
+    """
+    p = parse(symbol)
+    try:
+        q = cache_mod.get_cached([p.yahoo], ttl=cache_mod.STALE_TTL).get(p.yahoo)
+        ccy = getattr(q, "currency", None) if q is not None else None
+        if ccy and is_currency_code(ccy):
+            return valuation_currency(ccy)
+    except Exception:  # noqa: BLE001 - 缓存不可用不影响静态兜底
+        pass
+    return valuation_currency(p.currency)
 
 
 def ohlc_cache_key(

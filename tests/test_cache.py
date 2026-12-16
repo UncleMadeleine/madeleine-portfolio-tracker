@@ -554,3 +554,74 @@ def test_cache_domains_can_be_imported_directly():
         ],
         check=True,
     )
+
+
+def test_quote_cache_normalizes_cnh_and_stablecoin_currencies():
+    """旧缓存里的 CNH/USDT 币种归一为 CNY/USD, 避免币种口径漂移."""
+    set_cached(
+        {
+            "82318.HK": Quote("82318.HK", None, 40.0, None, None, "CNH"),
+            "BTC-USDT": Quote("BTC-USDT", None, 61000.0, None, None, "USDT"),
+        }
+    )
+    hits, _ = cache_mod.get_cached_with_age(["82318.HK", "BTC-USDT"])
+    assert hits["82318.HK"].currency == "CNY"
+    assert hits["BTC-USDT"].currency == "USD"
+
+
+def test_fx_cache_canonicalizes_stablecoin_and_cnh():
+    """汇率缓存按规范化币种读写, 兼容 base=USDT/CNH 与 USDT/CNH 目标币种."""
+    cache_mod.set_fx_cached("USDT", {"CNY": 0.14, "USDT": 1.0})
+    assert cache_mod.get_fx_cached("USD", ["CNY"])[0] == {"CNY": 0.14}
+    assert cache_mod.get_fx_cached("USDT", ["CNY"])[0] == {"CNY": 0.14}
+    assert cache_mod.get_fx_cached("USDT", ["USD"])[0] == {"USD": 1.0}
+
+    cache_mod.set_fx_cached("CNY", {"USDT": 7.1, "CNH": 1.0})
+    assert cache_mod.get_fx_cached("CNY", ["USD"])[0] == {"USD": 7.1}
+    assert cache_mod.get_fx_cached("CNY", ["CNH"])[0] == {"CNH": 1.0}
+
+
+def test_effective_currency_uses_cached_quote_for_multi_counter_symbols():
+    """K线标签/比例线币种优先采用行情缓存自报币种 (如港股美元柜台)."""
+    from tracker import prices
+
+    assert prices.effective_currency("9070.HK") == "HKD"
+    cache_mod.set_cached(
+        {"9070.HK": Quote("9070.HK", None, 10.0, None, None, "USD")}
+    )
+    assert prices.effective_currency("9070.HK") == "USD"
+    assert prices.effective_currency("HEAL.L") == "GBP"
+
+
+def test_build_ratio_uses_effective_currency_for_fx(monkeypatch):
+    """比值汇率调整按实际报价币种判断: 9070.HK 缓存为 USD 时不误取 HKD→USD."""
+    from tracker import charting, fx as fx_mod
+    from tracker.cli import compare
+
+    cache_mod.set_cached(
+        {"9070.HK": Quote("9070.HK", None, 10.0, None, None, "USD")}
+    )
+    df = pd.DataFrame(
+        {"date": pd.to_datetime(["2025-01-06"]), "close": [10.0]}
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("同为 USD 不应请求汇率历史")
+
+    monkeypatch.setattr(compare, "resolve_inputs", lambda args: (["AAPL", "9070.HK"], []))
+    monkeypatch.setattr(fx_mod, "get_fx_history", boom)
+    captured = {}
+
+    def fake_build(frames, num, den, *, period="daily", fx_df=None, fx_pair=None, fx_missing=False):
+        captured["fx_df"] = fx_df
+        return {"ok": True}
+
+    monkeypatch.setattr(charting, "build_ratio_series", fake_build)
+    out = compare._build_ratio(
+        {"AAPL": df, "9070.HK": df},
+        ["AAPL", "9070.HK"],
+        "daily",
+        fx_adjust=True,
+    )
+    assert out == {"ok": True}
+    assert captured["fx_df"] is None

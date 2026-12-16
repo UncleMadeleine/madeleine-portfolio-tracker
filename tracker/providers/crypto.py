@@ -487,8 +487,12 @@ def _gate_history(
 
 
 def _yf_history(p: ParsedSymbol, start_date: str, end_date: str | None) -> pd.DataFrame:
-    """yfinance 历史降级: Yahoo 日线同样支持 crypto 对."""
-    return yahoo_history(p.yahoo, start_date, end_date)
+    """yfinance 历史降级: Yahoo 日线同样支持 crypto 对.
+
+    与 _yf_quote 一样把稳定币计价对映射到 *_USD (BTC-USDT → BTC-USD):
+    Yahoo 没有 BTC-USDT 行情, 直接查会让最后一个兜底源也失败。
+    """
+    return yahoo_history(_yahoo_crypto_symbol(p), start_date, end_date)
 
 
 class CryptoProvider(Provider):

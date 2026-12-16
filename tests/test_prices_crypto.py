@@ -595,3 +595,25 @@ class TestCryptoFixes:
         for k, v in expected.items():
             assert _CRYPTO_SOURCE_INDEX[k] == v
         assert _CRYPTO_SOURCE_INDEX["gate.io"] == _CRYPTO_SOURCE_INDEX["gate"]
+
+
+def test_yf_crypto_history_maps_stablecoin_pair_to_usd(monkeypatch):
+    """BTC-USDT 历史降级同样转 BTC-USD (Yahoo 没有 BTC-USDT 交易对)."""
+    seen: list[str] = []
+
+    def fake_history(symbol, start_date, end_date=None, **kwargs):
+        seen.append(symbol)
+        return pd.DataFrame(
+            {
+                "date": pd.to_datetime(["2026-01-01"]),
+                "open": [1.0],
+                "high": [1.0],
+                "low": [1.0],
+                "close": [1.0],
+                "volume": [1.0],
+            }
+        )
+
+    monkeypatch.setattr(crypto_mod, "yahoo_history", fake_history)
+    df = crypto_mod._yf_history(parse("BTC-USDT"), "2026-01-01", None)
+    assert len(df) == 1 and seen == ["BTC-USD"]

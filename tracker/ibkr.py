@@ -1348,16 +1348,30 @@ def positions_to_rows(positions) -> tuple[list[dict], list[str]]:
             # 已退市且无接替码: 跳过并说明 (不能让死码入账)
             skipped.append(f"{raw} 已退市: {mig}")
             continue
+        cost_currency_changed = False
         if mig:
             skipped.append(f"{raw} → {y} ({mig})")
+            try:
+                old_ccy = _parse_symbol(y_before).currency
+                new_ccy = _parse_symbol(y).currency
+            except ValueError:
+                old_ccy = new_ccy = ccy
+            if old_ccy.upper() != new_ccy.upper():
+                cost_currency_changed = True
+                skipped.append(
+                    f"{raw} → {y} 为跨币种迁移 ({old_ccy}→{new_ccy}), "
+                    "原账户成本不适用: 请手工核对成本/数量"
+                )
         # 英股 (LSE 主板/AIM) 的 avgCost 与行情同为便士口径 (IBKR 对英镑柜台以
         # 便士报价而 currency 报 GBP, 见 _is_pence_quote): ÷100 折成英镑, 与
         # quote_from_ticker 及项目规范 (avg_cost 按当地货币英镑计) 对齐。
         # 不折算会把成本放大 100 倍, 盈亏率错到 -99%。.IL (IOB) 币种由 IBKR
         # 自报 (KAP.IL=USD), 按面值不折算。
-        avg_cost = _f(getattr(pos, "avgCost", None))
-        if avg_cost is not None and _is_pence_quote(y, ccy):
-            avg_cost = avg_cost / 100
+        avg_cost = None
+        if not cost_currency_changed:
+            avg_cost = _f(getattr(pos, "avgCost", None))
+            if avg_cost is not None and _is_pence_quote(y, ccy):
+                avg_cost = avg_cost / 100
         rows.append(
             {
                 "symbol": y,

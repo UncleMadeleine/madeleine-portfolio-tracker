@@ -1521,3 +1521,21 @@ class TestIbkrNegativeCacheAndUnavailableScope:
         }
         live = ibkr_mod._get_client(base)
         assert live is created[0] and live.port == 4001
+
+
+def test_positions_to_rows_cross_currency_migration_drops_old_cost():
+    """BRFS(USD NYSE ADR) → MBRF3.SA(BRL): 不能把美元成本直接当 BRL 成本入账."""
+    rows, skipped = ibkr_mod.positions_to_rows(
+        [FakePosition(FakeContract("BRFS", "NYSE", "USD"), 10.0, 5.0)]
+    )
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "MBRF3.SA"
+    assert "avg_cost" not in rows[0]
+    assert any("跨币种迁移" in s and "USD→BRL" in s for s in skipped)
+    # 同币种迁移仍保留成本 (ERJ→EMBJ 均为 USD)
+    rows2, skipped2 = ibkr_mod.positions_to_rows(
+        [FakePosition(FakeContract("ERJ", "NYSE", "USD"), 10.0, 20.0)]
+    )
+    assert rows2[0]["symbol"] == "EMBJ"
+    assert rows2[0]["avg_cost"] == 20.0
+    assert any("ERJ → EMBJ" in s for s in skipped2)

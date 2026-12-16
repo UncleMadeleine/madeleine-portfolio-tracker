@@ -111,7 +111,7 @@ def _quote_from_dump(p: ParsedSymbol, d: dict) -> Quote | None:
         if prev is not None:
             prev = float(prev) / 100
     else:
-        currency = raw_ccy.upper()
+        currency = valuation_currency(raw_ccy.upper())
         price = float(price)
         if prev is not None:
             prev = float(prev)

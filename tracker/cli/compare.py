@@ -57,8 +57,6 @@ def _build_ratio(
 ):
     """--ratio: 两个代码 → 比例线 payload (默认原币比值, 可选历史汇率调整)."""
     from .. import charting, fx as fx_mod
-    from ..symbols import parse as _parse
-
     ratio_codes, warnings = resolve_inputs(list(ratio_args))
     for w in warnings:
         print(f"⚠ {w}", file=sys.stderr)
@@ -75,8 +73,8 @@ def _build_ratio(
     fx_pair = None
     fx_missing = False
     if fx_adjust:
-        cur_num = _parse(numerator).currency
-        cur_den = _parse(denominator).currency
+        cur_num = prices.effective_currency(numerator)
+        cur_den = prices.effective_currency(denominator)
         if cur_num != cur_den:
             import pandas as pd
 

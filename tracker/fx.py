@@ -119,11 +119,17 @@ def _cfets_table() -> dict[str, float]:
             continue
         if not math.isfinite(mid) or mid <= 0:
             continue
-        base, quote = parts
-        if base == "100JPY":
-            out["JPY"] = mid / 100
-        elif quote == "CNY":
-            out[base] = mid
+        base, quote = parts[0].strip().upper(), parts[1].strip().upper()
+        if quote == "CNY":
+            # "100JPY/CNY" 之类以 100 为报价单位: 折成 1 单位该货币兑 CNY。
+            if base == "100JPY":
+                out["JPY"] = mid / 100
+            elif base.isalpha() and len(base) == 3:
+                out[base] = mid
+        elif base == "CNY" and quote.isalpha() and len(quote) == 3:
+            # CNY/KRW、CNY/MYR 等反向报价行: 1 quote = 1/mid CNY,
+            # 不解析会让这些币种在 CFETS 表缺失而白白落到 Yahoo/失败兜底。
+            out[quote] = 1.0 / mid
     _cfets_cache = (now, out)
     return out
 

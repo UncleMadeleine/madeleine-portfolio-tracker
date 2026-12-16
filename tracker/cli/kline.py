@@ -103,16 +103,18 @@ def _cmd_ratio_kline(args, p, df) -> None:
     fx_pair = None
     fx_missing = False
     fx_adjusted = False
-    if args.ratio_fx and p.currency and den_p.currency:
-        if p.currency != den_p.currency:
+    cur_num = prices.effective_currency(p.yahoo)
+    cur_den = prices.effective_currency(den_p.yahoo)
+    if args.ratio_fx and cur_num and cur_den:
+        if cur_num != cur_den:
             start_ts = min(_naive_min_date(df), _naive_min_date(den_df)) - (
                 pd.Timedelta(days=10)
             )
-            fx_pair = f"{den_p.currency}{p.currency}"
+            fx_pair = f"{cur_den}{cur_num}"
             fx_kwargs = {"refresh": True} if args.refresh else {}
             fx_df = fx_mod.get_fx_history(
-                den_p.currency,
-                p.currency,
+                cur_den,
+                cur_num,
                 start_ts.strftime("%Y-%m-%d"),
                 pd.Timestamp.today().strftime("%Y-%m-%d"),
                 **fx_kwargs,
@@ -186,7 +188,7 @@ def cmd_kline(args) -> None:
         df,
         heading=f"K线 {p.yahoo}",
         title=p.yahoo,
-        currency=p.currency,
+        currency=prices.effective_currency(p.yahoo),
         show_volume=not args.no_volume,
         summary_volume=True,
         default_dir=VAR_DIR,

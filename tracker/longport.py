@@ -38,7 +38,7 @@ import pandas as pd
 from .config import load_json_object, merge_config, resolve_config_path
 from .paths import TEMPLATES_DIR, data_home
 from .providers.base import Quote
-from .symbols import Market, _is_us_preferred, parse, type_for_symbol
+from .symbols import Market, _is_us_preferred, parse, type_for_symbol, valuation_currency
 from .symbol_migrations import migrate_symbol
 from .util import finite_float as _f
 from .util import non_negative_float as _non_negative
@@ -886,6 +886,22 @@ def positions_to_rows(positions: list) -> tuple[list[dict], list[str]]:
         if mig and y == y_mapped:
             skipped.append(f"{raw} 已退市: {mig}")
             continue
+        cost_currency_changed = False
+        new_ccy = None
+        if mig:
+            try:
+                old_ccy = parse(y_mapped).currency
+                new_ccy = parse(y).currency
+            except ValueError:
+                old_ccy = new_ccy = ""
+            if old_ccy.upper() != new_ccy.upper():
+                cost_currency_changed = True
+                skipped.append(
+                    f"{raw} → {y} ({mig}) 为跨币种迁移 ({old_ccy}→{new_ccy}), "
+                    "原账户成本不适用: 请手工核对成本/数量"
+                )
+            else:
+                skipped.append(f"{raw} → {y} ({mig})")
         qty = _f(getattr(pos, "quantity", None))
         if qty is None or qty == 0:
             # 0 数量与非法数量都要记 skipped: 否则零仓位条目从导入报告里
@@ -896,11 +912,13 @@ def positions_to_rows(positions: list) -> tuple[list[dict], list[str]]:
                 else f"{raw}: 数量为 0, 已跳过"
             )
             continue
-        cost = _f(getattr(pos, "cost_price", None))
+        cost = None if cost_currency_changed else _f(getattr(pos, "cost_price", None))
         ccy = str(getattr(pos, "currency", "") or "").strip().upper()
         # 长桥对沪深/人民币柜台报 CNH, 与行情路径统一归成项目 CNY 口径.
         if ccy == "CNH":
             ccy = "CNY"
+        if cost_currency_changed and new_ccy:
+            ccy = valuation_currency(new_ccy)
         rows.append(
             {
                 "symbol": y,

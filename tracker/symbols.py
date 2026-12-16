@@ -513,13 +513,18 @@ COIN_QUOTES: frozenset[str] = frozenset({"BTC", "ETH", "BNB"})
 
 
 def valuation_currency(ccy: str) -> str:
-    """计价货币 -> 估值货币: USD 等价稳定币归一为 USD, 其余原样 (大小写不敏感).
+    """计价货币 -> 估值货币: USD 等价稳定币归一为 USD, 离岸 CNH 归为 CNY.
 
     单一权威点: symbols.parse / providers.crypto 的行情币种 / fx 的汇率查表
-    都走这里, 保证「代码 -> 行情 -> 估值」全链路口径一致。
+    都走这里, 保证「代码 -> 行情 -> 估值」全链路口径一致。离岸人民币 CNH
+    与在岸 CNY 按项目既有口径统一近似为 CNY (CFETS/Yahoo 法币对按 CNY)。
     """
     c = str(ccy or "").strip().upper()
-    return "USD" if c in STABLE_USD_QUOTES else c
+    if c in STABLE_USD_QUOTES:
+        return "USD"
+    if c == "CNH":
+        return "CNY"
+    return c
 
 
 def is_currency_code(value: object) -> bool:

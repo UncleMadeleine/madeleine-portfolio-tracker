@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..deps import akshare as _ak
 from ..deps import requests as _requests
-from ..symbols import Market, ParsedSymbol, is_currency_code
+from ..symbols import Market, ParsedSymbol, is_currency_code, valuation_currency
 from ..util import prune_ttl_cache
 from ..util import with_timeout
 from .base import Quote
@@ -456,7 +456,9 @@ def _akshare_quote(p: ParsedSymbol) -> Quote:
                 currency = p.currency
             else:
                 currency = (
-                    reported_ccy if is_currency_code(reported_ccy) else p.currency
+                    valuation_currency(reported_ccy)
+                    if is_currency_code(reported_ccy)
+                    else p.currency
                 )
             return Quote(
                 symbol=p.yahoo,

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from .symbols import Market, is_currency_code, parse
+from .symbols import Market, is_currency_code, parse, valuation_currency
 from .util import finite_float as _finite_opt
 from .util import positive_float as _positive
 
@@ -242,11 +242,12 @@ def _normalize_quote_currency(symbol: str, currency) -> str | None:
     既修复历史脏数据, 也避免把 "-" 交给汇率链 (会拼出 -CNY=X 伪货币对)。
     无法从代码推导币种时返回 None, 调用方按脏数据跳过 (下次回源覆盖)。
     """
-    ccy = str(currency or "").strip().upper()
+    raw = str(currency or "").strip()
+    ccy = valuation_currency(raw)
     if is_currency_code(ccy):
         return ccy
     try:
-        return parse(symbol).currency
+        return valuation_currency(parse(symbol).currency)
     except ValueError:
         return None
 
@@ -380,42 +381,69 @@ def get_fx_cached(
     """
     if ttl is None:
         ttl = _cache.FX_STALE_TTL
-    base = str(base).upper()
-    curs = [
-        c
-        for c in dict.fromkeys(str(x).upper() for x in currencies)
-        if c != base and is_currency_code(c)
-    ]
-    if not curs:
+    base_raw = str(base or "").strip().upper()
+    base_norm = valuation_currency(base_raw)
+    requested: list[str] = []
+    seen: set[str] = set()
+    for x in currencies:
+        raw = str(x or "").strip().upper()
+        if not raw or raw in seen or raw == base_raw:
+            continue
+        if not is_currency_code(raw):
+            continue
+        seen.add(raw)
+        requested.append(raw)
+    if not requested:
         return {}, {}
 
     _cache._ensure_db()
     now = time.time()
     rates: dict[str, float] = {}
     ages: dict[str, float] = {}
-    for chunk in _cache._chunks(curs):
+    norm_keys: list[str] = []
+    for raw in requested:
+        ccy_norm = valuation_currency(raw)
+        if ccy_norm == base_norm:
+            # 稳定币/USD 或 CNH/CNY 这类等价口径但原始字符串不同的请求:
+            # 等价货币汇率恒为 1, 不依赖磁盘行 (与 base 自身不同, 仍需返回)。
+            rates[raw] = 1.0
+            ages[raw] = 0.0
+            continue
+        if ccy_norm not in norm_keys:
+            norm_keys.append(ccy_norm)
+    db_rates: dict[str, float] = {}
+    db_ages: dict[str, float] = {}
+    for chunk in _cache._chunks(norm_keys):
         rows = _cache._read_all(
             f"SELECT currency, rate, fetched_at FROM fx_rates "
             f"WHERE base=? AND currency IN ({','.join('?' * len(chunk))}) AND fetched_at > ?",
-            [base, *chunk, now - ttl],
+            [base_norm, *chunk, now - ttl],
         )
         for ccy, rate, fetched_at in rows:
             if rate is None or not math.isfinite(rate) or rate <= 0:
                 continue
-            rates[ccy] = float(rate)
-            ages[ccy] = max(0.0, now - float(fetched_at or now))
+            db_rates[ccy] = float(rate)
+            db_ages[ccy] = max(0.0, now - float(fetched_at or now))
+    for raw in requested:
+        if raw in rates:
+            continue
+        ccy_norm = valuation_currency(raw)
+        if ccy_norm in db_rates:
+            rates[raw] = db_rates[ccy_norm]
+            ages[raw] = db_ages[ccy_norm]
     return rates, ages
 
 
 def set_fx_cached(base: str, rates: dict[str, float]) -> None:
     """写入汇率缓存 (base→currency), 刷新 fetched_at; 无效值 (<=0) 与 base 跳过."""
-    base = str(base).upper()
+    base = valuation_currency(str(base or "").strip().upper())
     rows = []
     for c, r in rates.items():
-        ccy = str(c).upper()
+        ccy_raw = str(c or "").strip().upper()
+        ccy = valuation_currency(ccy_raw)
         # 非法币种占位符 ("-" / "NONE" / 空串) 不是货币代码, 落库后会被
         # get_fx_cached 当成真实汇率复用 (旧版本曾把 "-" 写成 CNY 汇率)。
-        if not is_currency_code(ccy) or ccy == base:
+        if not is_currency_code(ccy_raw) or not is_currency_code(ccy) or ccy == base:
             continue
         try:
             rate = float(r)

@@ -1108,3 +1108,15 @@ def test_positions_to_rows_normalizes_cnh_to_cny():
     rows, skipped = lp.positions_to_rows([pos])
     assert skipped == []
     assert rows[0]["currency"] == "CNY"
+
+
+def test_positions_to_rows_cross_currency_migration_drops_old_cost():
+    """长桥持仓迁移 BRFS.US → MBRF3.SA 跨币种时清空美元成本并改标 BRL."""
+    rows, skipped = lp.positions_to_rows(
+        [_pos("BRFS.US", 10, 5.0, "USD", "US")]
+    )
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "MBRF3.SA"
+    assert rows[0]["avg_cost"] is None
+    assert rows[0]["currency"] == "BRL"
+    assert any("跨币种迁移" in s and "USD→BRL" in s for s in skipped)

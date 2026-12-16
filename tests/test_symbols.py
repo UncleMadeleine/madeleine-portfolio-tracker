@@ -445,6 +445,9 @@ def test_valuation_currency_stablecoin():
         assert valuation_currency(ccy.lower()) == "USD"
     for ccy in ("USD", "EUR", "CNY", "HKD", "BTC", "ETH", "BNB"):
         assert valuation_currency(ccy) == ccy
+    # 离岸人民币按项目口径与 CNY 统一近似
+    assert valuation_currency("CNH") == "CNY"
+    assert valuation_currency("cnh") == "CNY"
     assert valuation_currency("") == ""
     assert valuation_currency(None) == ""
 

@@ -478,7 +478,7 @@ tracker/ui/           Streamlit 页面包（streamlit run tracker/ui/app.py / �
 ├── health_page.py      「数据健康」页面（来源成功率/耗时/最近失败 + 缓存覆盖/缺口 + 完整性 + 主动探测）
 ├── settings_page.py    「设置」页面（配色 / 数据源 / EODHD BYOK / 基础货币）
 ├── longport_login.py   长桥 OAuth 登录引导（独立子进程, 状态文件 <数据目录>/var/longport_oauth_state.json）
-└── settings.py         settings.json 读写（涨跌配色 / prefer_akshare / use_ibkr / use_longport / crypto_source / source_order）+ portfolio 读写助手
+└── settings.py         settings.json 读写（涨跌配色 / prefer_akshare / use_ibkr / use_ibkr_fx / use_longport / crypto_source / source_order）+ portfolio 读写助手
 tracker/
 ├── __main__.py         python -m tracker 入口（转发到 cli）
 ├── paths.py            数据目录解析（TRACKER_HOME > 仓库根 > 平台用户目录）+ 包内资源定位
@@ -576,7 +576,7 @@ portfolio.json          持仓配置（页面可直接编辑保存; type 字段�
                          用户本地数据, 已 gitignore, 模板 tracker/templates/portfolio.example.json）
 watchlist.json          自选股配置（页面可直接编辑保存; type 字段由系统自动维护, 手改无效;
                          用户本地数据, 已 gitignore, 模板 tracker/templates/watchlist.example.json）
-settings.json           显示与数据源设置（配色 / use_ibkr / use_longport / source_order;
+settings.json           显示与数据源设置（配色 / use_ibkr / use_ibkr_fx / use_longport / source_order;
                          旧 prefer_akshare / crypto_source 仍兼容; 已 gitignore,
                          模板 tracker/templates/settings.example.json）
 ibkr.json               IBKR 真实配置（已 gitignore; 模板 tracker/templates/ibkr.example.json,
@@ -654,7 +654,7 @@ tests/                  单元测试（离线, mock）
   测试用例、搜索结果、导入产出的代码均符合该规范。
 - **长桥与 IBKR 同开时**：默认顺序为 IBKR → 长桥（IBKR 命中的代码优先，长桥补未命中项）；历史同理。可在设置页把长桥拖到 IBKR 前面改变优先级
 - **IBKR 历史K线按 ≤365 天窗口分块拼接**（IBKR 单次日K请求上限 365 D，超限拒单）：60 个月（5 年）区间在 IBKR 源同样可用；标的上市晚于区间起点时连续空窗即停，任一分块失败该代码整体回退默认源（不返回半截区间）
-- 汇率：CFETS 一次拿全 XXX/CNY；直对/逆对/USD 桥接兜底。启用 IBKR 且已订阅外汇行情时先走 IBKR（IBKR 无在岸 CNY，按离岸 CNH 近似，直盘→反向→经 USD 交叉回退）
+- 汇率：CFETS 一次拿全 XXX/CNY；直对/逆对/USD 桥接兜底。`settings.json` 的 `use_ibkr_fx: true`（设置页「IBKR 汇率」开关，默认 `false`）且已订阅 IDEALPRO 外汇行情时先走 IBKR（IBKR 无在岸 CNY，按离岸 CNH 近似，直盘→反向→经 USD 交叉回退）；未订阅时保持关闭即可避免 Error 10089 与每轮无效重试
 - A股/港股实时行情（akshare 源）走东财 push2 **单代码**接口（`.SS`=市场段 1、`.SZ`/`.BJ`=0、`.HK`=116+5位码），一个请求拿齐 最新价/昨收/涨跌幅/名称/总市值/市净率，实测 0.4-0.8s；不用 akshare 全市场 spot（内部分 60 页拉全 A 股、页间 sleep，单次 42-102s，秒级超时必然失败——改之前「A股 akshare 优先 / 港股 akshare 兜底」实际从未生效）。单代码接口还比全市场表多给港股的总市值/市净率（全市场 spot 最终列丢了这两列），港股 PB/市值阈值提醒因此有了东财实时口径；带 5s 进程内缓存 + per-key 单飞 + 失败 15s 占位，连续网络失败后进入 30 分钟源级冷却（冷却期间健康记录按「东财整体不可达」记，不再归咎于批内第一个代码）。**东财 push2 域名整段不可达时**（实测 curl 52 Empty reply，而新浪/腾讯正常），A股/港股自动回落 `akshare_sina` 源（新浪 `hq.sinajs.cn` 单代码，沪深+港股，北交所除外）；失败原因（`RemoteDisconnected`/超时/`data=null`）会带进健康记录，不再只显示「akshare 行情不可用」
 - `--akshare` 开关仅影响港股数据源顺序（A股域默认 akshare 优先，也可在设置页拖动）；设置页已改为直接拖动排序，
   旧 `"prefer_akshare": true` 仍作为未配置 `source_order` 时的默认链兼容偏好

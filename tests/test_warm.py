@@ -106,6 +106,74 @@ def test_warm_quotes_once_derives_fx_after_cold_start(monkeypatch):
     }
 
 
+def test_warm_fx_switch_decoupled_from_use_ibkr(monkeypatch, tmp_path):
+    """use_ibkr 开启行情但 use_ibkr_fx 关闭时, 预热计划与同步预热都不得调用 IBKR FX."""
+    from tracker import cache as cache_mod
+
+    settings = {
+        **_settings(),
+        "use_ibkr": True,
+        "use_ibkr_fx": False,
+    }
+    wl = tmp_path / "watchlist.json"
+    pf = tmp_path / "portfolio.json"
+    storage = warm_mod.storage
+    storage.save_portfolio(
+        {
+            "base_currency": "CNY",
+            "holdings": [{"symbol": "AAPL", "quantity": 1}],
+        },
+        pf,
+    )
+    storage.save_watchlist({"watchlist": []}, wl)
+    monkeypatch.setattr(storage, "load_settings", lambda *a, **k: settings)
+    monkeypatch.setattr(storage, "PORTFOLIO_PATH", pf)
+    monkeypatch.setattr(storage, "WATCHLIST_PATH", wl)
+    monkeypatch.setattr(storage, "load_portfolio", lambda *a, **k: {
+        "base_currency": "CNY",
+        "holdings": [{"symbol": "AAPL", "quantity": 1}],
+    })
+    monkeypatch.setattr(storage, "load_watchlist", lambda *a, **k: {"watchlist": []})
+    quote = Quote(
+        symbol="AAPL",
+        name="Apple",
+        price=200.0,
+        prev_close=198.0,
+        change_pct=1.0,
+        currency="USD",
+    )
+    monkeypatch.setattr(
+        warm_mod.prices,
+        "get_quotes",
+        lambda symbols, **kw: ({"AAPL": quote}, {}, []),
+    )
+    seen_fx_ibkr: list[bool] = []
+
+    def fake_fx(base, curs, **kw):
+        seen_fx_ibkr.append(bool(kw.get("use_ibkr")))
+        return {"USD": 7.1}, []
+
+    monkeypatch.setattr(warm_mod, "get_fx_rates", fake_fx)
+    monkeypatch.setattr(
+        cache_mod,
+        "get_cached_with_age",
+        lambda symbols, ttl=None: ({"AAPL": quote}, {"AAPL": 0.0}),
+    )
+
+    plan = warm_mod.disk_refresh_plan()
+    assert plan["fx"] == ("CNY", ("USD",), False)
+    assert plan["use_ibkr_fx"] is False
+    warm_mod.warm_quotes_once()
+    assert seen_fx_ibkr == [False]
+
+    settings["use_ibkr_fx"] = True
+    plan = warm_mod.disk_refresh_plan()
+    assert plan["fx"] == ("CNY", ("USD",), True)
+    assert plan["use_ibkr_fx"] is True
+    warm_mod.warm_quotes_once()
+    assert seen_fx_ibkr == [False, True]
+
+
 def test_warm_calendar_once_uses_default_window(monkeypatch):
     """日历预热沿用页面默认窗口: 本月+下月, 不开长桥兜底."""
     monkeypatch.setattr(

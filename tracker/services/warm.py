@@ -325,13 +325,15 @@ def disk_refresh_plan(
     currencies = tuple(
         sorted({q.currency for q in hits.values() if q.currency != base})
     )
-    f_args = (base, currencies, settings["use_ibkr"]) if currencies else None
+    use_ibkr_fx = bool(settings.get("use_ibkr_fx", False))
+    f_args = (base, currencies, use_ibkr_fx) if currencies else None
     return {
         "quotes": q_args,
         "fx": f_args,
         # 仅 warm_once 用来补齐「首次冷启动还没有行情缓存」时的汇率范围
         "base": base,
         "use_ibkr": settings["use_ibkr"],
+        "use_ibkr_fx": use_ibkr_fx,
     }
 
 
@@ -710,7 +712,7 @@ def warm_quotes_once(
     fx_summary = None
     if currencies:
         rates, missing = get_fx_rates(
-            base, currencies, use_ibkr=bool(plan.get("use_ibkr"))
+            base, currencies, use_ibkr=bool(plan.get("use_ibkr_fx"))
         )
         fx_summary = {
             "base": base,

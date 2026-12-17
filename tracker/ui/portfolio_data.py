@@ -36,8 +36,8 @@ def cached_quotes(
 
 
 @st.cache_data(ttl=600, max_entries=8, show_spinner=False)
-def cached_fx(base: str, currencies: tuple[str, ...], use_ibkr: bool = False):
-    return get_fx_rates(base, list(currencies), use_ibkr=use_ibkr)
+def cached_fx(base: str, currencies: tuple[str, ...], use_ibkr_fx: bool = False):
+    return get_fx_rates(base, list(currencies), use_ibkr=use_ibkr_fx)
 
 
 # ---------- 首屏数据: stale-while-revalidate (先渲染旧数据, 后台静默刷新) ----------
@@ -291,7 +291,7 @@ def _load_quotes(
 
 
 def _load_fx(
-    base: str, currencies: tuple[str, ...], use_ibkr: bool
+    base: str, currencies: tuple[str, ...], use_ibkr_fx: bool
 ) -> tuple[dict, list]:
     """首屏汇率加载 (stale-while-revalidate), 返回 (rates, missing).
 
@@ -300,7 +300,7 @@ def _load_fx(
     因此不参与陈旧/缺失判定 (否则持有本币资产时计划永久 dirty)。
     """
     need = tuple(c for c in currencies if c != base)
-    f_args = (base, need, use_ibkr) if need else None
+    f_args = (base, need, use_ibkr_fx) if need else None
     # 参数始终记录 (周期保温要用), 只有陈旧/缺失才置脏
     plan = _plan()
     plan["fx"] = f_args
@@ -319,7 +319,7 @@ def _load_fx(
         bar = st.progress(0.0, text="拉取汇率...")
         try:
             bar.progress(0.4, text="拉取汇率 (CFETS/Yahoo)...")
-            out = cached_fx(base, currencies, use_ibkr)
+            out = cached_fx(base, currencies, use_ibkr_fx)
             bar.progress(1.0, text="汇率已获取")
         except Exception as e:  # noqa: BLE001 - 同 _load_quotes: 异常不穿透成 traceback
             plan["f_age"] = float("inf")

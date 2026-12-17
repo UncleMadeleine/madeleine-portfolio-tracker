@@ -766,6 +766,23 @@ def test_load_settings_string_false_is_false(tmp_path, raw):
     assert storage.load_settings(p)["use_ibkr"] is False
 
 
+def test_use_ibkr_fx_defaults_false_and_parses_bool(tmp_path):
+    """IBKR 汇率开关默认关闭, 手写字符串布尔值同样按 _as_bool 解析."""
+    p = tmp_path / "settings.json"
+    assert storage.DEFAULT_SETTINGS["use_ibkr_fx"] is False
+    assert storage.load_settings(p)["use_ibkr_fx"] is False
+    p.write_text(json.dumps({"use_ibkr": True}), encoding="utf-8")
+    data = storage.load_settings(p)
+    assert data["use_ibkr"] is True
+    assert data["use_ibkr_fx"] is False
+    p.write_text(json.dumps({"use_ibkr_fx": "off"}), encoding="utf-8")
+    assert storage.load_settings(p)["use_ibkr_fx"] is False
+    p.write_text(json.dumps({"use_ibkr_fx": True}), encoding="utf-8")
+    assert storage.load_settings(p)["use_ibkr_fx"] is True
+    storage.save_settings({"use_ibkr_fx": True}, p)
+    assert storage.load_settings(p)["use_ibkr_fx"] is True
+
+
 def test_load_watchlist_legacy_group_with_string_lists(tmp_path):
     """旧 watchlists 分组里 lists 是逗号字符串/null 时不能崩, 组名要并集."""
     p = tmp_path / "watchlist.json"

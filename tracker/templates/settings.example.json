@@ -1,5 +1,5 @@
 {
-  "_说明": "示例配置: 复制为 settings.json 后修改。color_scheme: cn(红涨绿跌) / intl(绿涨红跌); prefer_akshare/use_ibkr/use_longport/crypto_source 为旧版快捷偏好; source_order: 各 provider 的数据源回退顺序 (含 IBKR/长桥; 留空 {} = 沿用默认链; 设置页可拖动编辑)",
+  "_说明": "示例配置: 复制为 settings.json 后修改。color_scheme: cn(红涨绿跌) / intl(绿涨红跌); prefer_akshare/use_ibkr/use_longport/crypto_source 为旧版快捷偏好; use_ibkr_fx: 是否使用 IBKR 外汇行情 (默认 false, 需单独订阅 IDEALPRO); source_order: 各 provider 的数据源回退顺序 (含 IBKR/长桥; 留空 {} = 沿用默认链; 设置页可拖动编辑)",
   "_source_order示例": {
     "global": {
       "quote": ["ibkr", "longport", "eodhd", "yfinance", "akshare"],
@@ -21,6 +21,7 @@
   "color_scheme": "cn",
   "prefer_akshare": false,
   "use_ibkr": false,
+  "use_ibkr_fx": false,
   "use_longport": false,
   "crypto_source": "auto",
   "source_order": {}

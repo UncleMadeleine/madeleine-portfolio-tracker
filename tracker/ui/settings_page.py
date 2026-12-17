@@ -71,7 +71,11 @@ def _effective_chain_lines(
             )
     lines.append(
         "**汇率**: "
-        + ("IBKR → CFETS → yfinance" if settings["use_ibkr"] else "CFETS → yfinance")
+        + (
+            "IBKR → CFETS → yfinance"
+            if settings.get("use_ibkr_fx")
+            else "CFETS → yfinance"
+        )
     )
     return lines
 
@@ -90,6 +94,7 @@ def render_settings_page() -> None:
     for _k, _v in (
         ("set_color_scheme", settings["color_scheme"]),
         ("set_use_ibkr", settings["use_ibkr"]),
+        ("set_use_ibkr_fx", bool(settings.get("use_ibkr_fx"))),
         ("set_use_longport", bool(settings.get("use_longport"))),
         ("set_use_eodhd", bool(eodhd_cfg.get("enabled"))),
     ):
@@ -103,6 +108,7 @@ def render_settings_page() -> None:
         for k in (
             "set_color_scheme",
             "set_use_ibkr",
+            "set_use_ibkr_fx",
             "set_use_longport",
         )
     }
@@ -146,7 +152,17 @@ def render_settings_page() -> None:
         key="set_use_ibkr",
         on_change=_save_display,
         help="启用后按下方「回退顺序」中的位置执行 (拖到最前才优先), 失败自动落到下一源。"
-        "有订阅则为实时。连接参数见 ibkr.json (mode: paper=4002 / live=4001)",
+        "有订阅则为实时。连接参数见 ibkr.json (mode: paper=4002 / live=4001); "
+        "汇率是否走 IBKR 由下方单独开关控制。",
+    )
+    st.toggle(
+        "IBKR 汇率 (需 IDEALPRO 外汇行情包)",
+        value=bool(settings.get("use_ibkr_fx")),
+        key="set_use_ibkr_fx",
+        on_change=_save_display,
+        help="IBKR 外汇行情需在 Client Portal 单独订阅 IDEALPRO (延迟行情不覆盖外汇); "
+        "未订阅会报 Error 10089。默认关闭, 关闭时汇率只走 CFETS → yfinance, "
+        "不受上方「IBKR 行情」开关影响。",
     )
     st.toggle(
         "长桥行情 (需长桥账户)",
@@ -382,9 +398,11 @@ def _save_display() -> None:
             payload["color_scheme"] = scheme
         elif key == "set_use_ibkr":
             payload["use_ibkr"] = bool(st.session_state.get(key))
+        elif key == "set_use_ibkr_fx":
+            payload["use_ibkr_fx"] = bool(st.session_state.get(key))
         elif key == "set_use_longport":
             payload["use_longport"] = bool(st.session_state.get(key))
-    source_keys = ("use_ibkr", "use_longport")
+    source_keys = ("use_ibkr", "use_ibkr_fx", "use_longport")
     try:
         storage.save_settings(payload, storage.SETTINGS_PATH)
     except (DataFileLocked, CorruptDataError, OSError) as e:

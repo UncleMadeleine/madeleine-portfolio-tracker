@@ -739,6 +739,9 @@ DEFAULT_SETTINGS = {
     "color_scheme": SCHEME_CN,
     "prefer_akshare": False,
     "use_ibkr": False,
+    # IBKR 外汇行情需单独订阅 IDEALPRO; 默认关闭, 关闭时汇率只走
+    # CFETS → yfinance, 不因 use_ibkr 开启而每轮白打 Error 10089。
+    "use_ibkr_fx": False,
     "use_longport": False,
     "crypto_source": "auto",
     # 各 provider 的逐代码回退顺序 (设置页可拖动编辑, 也可手改);
@@ -771,6 +774,9 @@ def load_settings(path: str | Path | None = None) -> dict:
         data["prefer_akshare"], DEFAULT_SETTINGS["prefer_akshare"]
     )
     data["use_ibkr"] = _as_bool(data["use_ibkr"], DEFAULT_SETTINGS["use_ibkr"])
+    data["use_ibkr_fx"] = _as_bool(
+        data.get("use_ibkr_fx"), DEFAULT_SETTINGS["use_ibkr_fx"]
+    )
     data["use_longport"] = _as_bool(
         data.get("use_longport"), DEFAULT_SETTINGS["use_longport"]
     )

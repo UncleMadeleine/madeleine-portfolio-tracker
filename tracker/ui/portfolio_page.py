@@ -360,6 +360,7 @@ def render_portfolio_page() -> None:
     base = portfolio.get("base_currency", "CNY")
     prefer_akshare = settings["prefer_akshare"]
     use_ibkr = settings["use_ibkr"]
+    use_ibkr_fx = bool(settings.get("use_ibkr_fx"))
     use_longport = bool(settings.get("use_longport"))
     crypto_source = settings["crypto_source"]
 
@@ -474,7 +475,7 @@ def render_portfolio_page() -> None:
             if key in quotes:
                 holding_currencies.add(quotes[key].currency)
         currencies = tuple(sorted(holding_currencies))
-        fx, fx_missing = _load_fx(base, currencies, use_ibkr)
+        fx, fx_missing = _load_fx(base, currencies, use_ibkr_fx)
         view, view_issues = build_view(holdings.to_dict("records"), quotes, fx)
         issues += view_issues + [f"汇率缺失: {c}" for c in fx_missing]
         summary = summarize(view)

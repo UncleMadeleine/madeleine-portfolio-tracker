@@ -202,7 +202,8 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   `type` 由系统自动维护 (读取/保存时均会补写覆写), 手改无效。
 - `settings.json`: 页面显示与数据源偏好 (已 gitignore, 模板 `tracker/templates/settings.example.json`):
   `color_scheme` (cn 红涨绿跌 / intl 绿涨红跌, 默认 cn) ·
-  `use_ibkr` (默认 false) · `use_longport` (默认 false) ·
+  `use_ibkr` (默认 false) · `use_ibkr_fx` (默认 false, IBKR 外汇行情需单独订阅 IDEALPRO) ·
+  `use_longport` (默认 false) ·
   `source_order`: 各 provider 的回退顺序（含 IBKR / 长桥），例如
   `{"global": {"quote": ["longport", "akshare_em", "yfinance", "eodhd"]}}`；
   TTM 股息率复用 quote 链顺序，不需要单独配置；

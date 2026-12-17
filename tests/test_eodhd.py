@@ -869,3 +869,25 @@ def test_settings_effective_chain_hides_eodhd_quotes_when_off():
     assert "EODHD" not in quote_line
     # quotes=off 只禁用实时行情, 历史 K线角色仍可参与 (priority=primary)
     assert "EODHD" in history_line
+
+
+def test_settings_effective_fx_chain_uses_use_ibkr_fx_switch():
+    """汇率生效链路由 use_ibkr_fx 控制, 不再被 use_ibkr (行情) 开关误开."""
+    from tracker.ui import settings_page
+
+    settings = {
+        "prefer_akshare": False,
+        "use_ibkr": True,
+        "use_ibkr_fx": False,
+        "use_longport": False,
+        "crypto_source": "auto",
+    }
+    cfg = {"enabled": False, "quotes": "off", "priority": "primary"}
+    lines = settings_page._effective_chain_lines(settings, cfg, eodhd_ok=False)
+    fx_line = next(x for x in lines if x.startswith("**汇率**"))
+    assert fx_line == "**汇率**: CFETS → yfinance"
+
+    settings["use_ibkr_fx"] = True
+    lines = settings_page._effective_chain_lines(settings, cfg, eodhd_ok=False)
+    fx_line = next(x for x in lines if x.startswith("**汇率**"))
+    assert fx_line == "**汇率**: IBKR → CFETS → yfinance"

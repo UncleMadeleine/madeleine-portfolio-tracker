@@ -1,5 +1,6 @@
 export default function (component) {
-  // 宽表统一改为外层原生横向滚动 (桌面与移动端同一套逻辑):
+  // 宽表统一改为外层原生横向滚动 (桌面与移动端同一套逻辑, 主区与侧边栏
+  // 的所有 st.dataframe / st.data_editor 都适用):
   // 不再让 Glide 表格内部横向滚动, 而是把表格撑到内容宽度, 交给外层容器
   // 做浏览器原生横向滚动。Glide 的表头画布与内容画布是两个独立 canvas,
   // 内部 scroll 事件与重绘不同步时会出现表头/内容错位 (触屏拖动、高刷屏
@@ -14,6 +15,7 @@ export default function (component) {
 
   var CLASS = 'fp-grid-scroll';
   var timer = null;
+  var observedParents = typeof WeakSet === 'function' ? new WeakSet() : null;
 
   function ensureStyle() {
     if (document.getElementById('fp-wide-grid-style')) { return; }
@@ -59,48 +61,70 @@ export default function (component) {
     return width;
   }
 
+  function applyWidths(grid, df, content) {
+    var px = content + 'px';
+    if (grid.style.maxWidth !== 'none') { grid.style.maxWidth = 'none'; }
+    if (grid.style.width !== px) { grid.style.width = px; }
+    if (df.style.width !== px) { df.style.width = px; }
+    if (df.style.maxWidth !== 'none') { df.style.maxWidth = 'none'; }
+  }
+
+  function observeParent(parent) {
+    if (!resizeObserver || !parent) { return; }
+    if (observedParents) {
+      if (observedParents.has(parent)) { return; }
+      observedParents.add(parent);
+    } else if (parent.dataset.fpWideGridObserved === '1') {
+      return;
+    } else {
+      parent.dataset.fpWideGridObserved = '1';
+    }
+    resizeObserver.observe(parent);
+  }
+
   function applyTo(df) {
     var grid = df.querySelector('.stDataFrameGlideDataEditor');
     if (!grid) { return; }
     var parent = df.parentElement;
     if (!parent) { return; }
+    observeParent(parent);
 
     var content = gridContentWidth(grid);
     var available = parent.clientWidth || 0;
     var widened = df.dataset.fpWideGrid === '1';
 
-    // 表格能完整放下: 还原 Streamlit 默认布局 (表格内横向滚动)
+    // 表格能完整放下: 还原 Streamlit 默认布局
     if (!content || content <= available + 2) {
       if (widened) { reset(df); }
       return;
     }
-    // 内容宽度会随列宽测量更新; 变宽时同步一次 (只增不减, 避免抖动)
+    // 内容宽度会随列宽测量更新 (Streamlit 异步写 --wmyidgi-0, 通常是
+    // style 属性变化而非子节点变化); 同步增减, 避免宽度过期导致仍然
+    // 走 Glide 内部横向滚动、表头重绘滞后漂移。
     if (widened) {
       var previous = parseFloat(df.dataset.fpWideGridWidth) || 0;
-      if (content > previous + 4) {
+      if (Math.abs(content - previous) > 2) {
         df.dataset.fpWideGridWidth = String(content);
-        grid.style.maxWidth = 'none';
-        grid.style.width = content + 'px';
-        df.style.width = content + 'px';
       }
+      applyWidths(grid, df, content);
+      if (!parent.classList.contains(CLASS)) { parent.classList.add(CLASS); }
       return;
     }
 
-    grid.style.maxWidth = 'none';
-    grid.style.width = content + 'px';
-    df.style.width = content + 'px';
-    df.style.maxWidth = 'none';
-    parent.classList.add(CLASS);
+    // 首次加宽时也重置旧内容宽度, 让下面 applyWidths 统一写入
     df.dataset.fpWideGrid = '1';
     df.dataset.fpWideGridWidth = String(content);
+    applyWidths(grid, df, content);
+    parent.classList.add(CLASS);
   }
 
   function applyAll() {
     timer = null;
     if (!document.body) { return; }
     ensureStyle();
-    var scope = document.getElementById('stMain') || document.body;
-    var frames = scope.querySelectorAll(
+    // 主区与侧边栏都要处理: 侧边栏持仓/自选编辑器也是宽表, 之前只扫
+    // #stMain 漏掉了侧边栏, 手机上滑动仍走 Glide 内部滚动导致表头错位。
+    var frames = document.querySelectorAll(
       '[data-testid="stDataFrame"],[data-testid="stDataEditor"]'
     );
     for (var i = 0; i < frames.length; i++) { applyTo(frames[i]); }
@@ -108,23 +132,34 @@ export default function (component) {
 
   function schedule() {
     if (timer !== null) { return; }
-    window.setTimeout(function () {
+    timer = window.setTimeout(function () {
       window.requestAnimationFrame(applyAll);
     }, 80);
-    timer = 1;
   }
 
   window.addEventListener('resize', schedule);
 
+  var resizeObserver = null;
+  if (typeof ResizeObserver === 'function') {
+    // 侧边栏展开/收起、标签页切换、屏幕旋转都会改变外层可用宽度
+    resizeObserver = new ResizeObserver(schedule);
+  }
+
   var observer = null;
   if (window.MutationObserver && document.body) {
     observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
   }
 
   window.__fpWideGridApply = schedule;
   window.__fpWideGridCleanup = function () {
     if (observer) { observer.disconnect(); observer = null; }
+    if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
     window.removeEventListener('resize', schedule);
     window.__fpWideGridApply = null;
     window.__fpWideGridReady = false;

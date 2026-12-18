@@ -769,6 +769,13 @@ def test_theme_wide_datagrid_uses_outer_scroll():
     assert "overscroll-behavior-x:auto" in js
     # Streamlit 重跑/改列宽后要重新应用; 能放下时还原
     assert "MutationObserver" in js
+    # Streamlit 异步测量列宽写的是 style 属性而非新增子节点, 必须观察属性
+    assert "attributes: true" in js
+    assert "attributeFilter" in js
+    # 主区与侧边栏 (持仓/自选编辑器) 都要处理, 不能只扫 #stMain
+    assert "getElementById('stMain')" not in js
+    assert '[data-testid="stDataEditor"]' in js
+    assert "ResizeObserver" in js
     assert "resize" in js
     assert "reset(" in js
 

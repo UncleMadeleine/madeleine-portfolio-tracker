@@ -57,6 +57,9 @@ _FALLBACK: dict = {
     "market_data_type": 3,
     "connect_timeout": 4,
     "exchanges": {},
+    # 未订阅行情的交易所代号 (如 TSE/VENTURE/LSEIOB1/IBIS): 命中的代码
+    # 不交给 IBKR 取行情/K线/股息率, 直接走后续数据源, 避免每轮报未订阅错误。
+    "skip_exchanges": [],
 }
 
 # IB Gateway API 端口: 模拟盘 / 实盘
@@ -564,11 +567,44 @@ def _claims_global(p: ParsedSymbol) -> bool:
     )
 
 
+def _skip_exchanges(cfg: dict | None) -> set[str]:
+    """配置的跳过交易所集合 (大小写不敏感)."""
+    raw = (cfg or {}).get("skip_exchanges")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    return {str(x).strip().upper() for x in raw if str(x).strip()}
+
+
+def claims_symbol(p: ParsedSymbol, cfg: dict | None = None) -> bool:
+    """该代码是否应由 IBKR 取数 (全球域且不在 skip_exchanges 中)."""
+    if not _claims_global(p):
+        return False
+    skips = _skip_exchanges(cfg)
+    if not skips:
+        return True
+    try:
+        spec = contract_spec(p, (cfg or {}).get("exchanges", {}))
+    except (ValueError, KeyError, TypeError):
+        return True
+    return str(spec.exchange or "").strip().upper() not in skips
+
+
+def claimable(
+    parsed: list[ParsedSymbol], cfg: dict | None = None
+) -> list[ParsedSymbol]:
+    """过滤出应由 IBKR 取数的代码 (配置只读一次)."""
+    cfg = cfg or load_config()
+    return [p for p in parsed if claims_symbol(p, cfg)]
+
+
 def get_quotes_ibkr(
     parsed: list[ParsedSymbol], cfg: dict | None = None
 ) -> tuple[dict[str, Quote], str | None]:
-    # 认领过滤先于连接: 全部不认领 (纯 A股/crypto 批) 时不建 Gateway 会话
-    claimed = [p for p in parsed if _claims_global(p)]
+    # 认领过滤先于连接: 全部不认领/skip_exchanges 跳过时不建 Gateway 会话
+    cfg = cfg or load_config()
+    claimed = claimable(parsed, cfg)
     if not claimed:
         return {}, None
     global _no_data_until
@@ -584,7 +620,6 @@ def get_quotes_ibkr(
         claimed = [p for p in claimed if p.yahoo not in _bad_contracts_until]
         if not claimed:
             return {}, None
-        cfg = cfg or load_config()
         ib = _get_client(cfg)
         if ib is None:
             reason = _unavailable[0] if _unavailable else "不可用"
@@ -729,6 +764,7 @@ def fetch_dividend_yields(
     回落 EODHD 或写负缓存; 未返回的代码表示 IBKR 不可用/合约未识别, 不视为
     确认无数据。整次兜底有总预算, 未处理完的代码留给下一轮。
     """
+    cfg = cfg or load_config()
     parsed: list[ParsedSymbol] = []
     for raw in dict.fromkeys(str(s).strip() for s in symbols):
         if not raw:
@@ -737,7 +773,7 @@ def fetch_dividend_yields(
             p = _parse_symbol(raw)
         except ValueError:
             continue
-        if not _claims_global(p):
+        if not claims_symbol(p, cfg):
             continue
         parsed.append(p)
     if not parsed:
@@ -754,7 +790,6 @@ def fetch_dividend_yields(
     if not connected and not _ibkr_enabled():
         return {}
 
-    cfg = cfg or load_config()
     with _io_lock:
         ib = _get_client(cfg)
         if ib is None:
@@ -1081,10 +1116,10 @@ def get_history_ibkr(
 ) -> tuple[dict[str, pd.DataFrame], str | None]:
     import pandas as pd
 
-    claimed = [p for p in parsed if _claims_global(p)]
+    cfg = cfg or load_config()
+    claimed = claimable(parsed, cfg)
     if not claimed:
         return {}, None
-    cfg = cfg or load_config()
     with _io_lock:
         blocked = history_blocked()
         if blocked is not None:

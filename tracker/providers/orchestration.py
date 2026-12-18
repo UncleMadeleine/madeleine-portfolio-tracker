@@ -297,9 +297,14 @@ def _fetch_ordered_quotes(
         if source_id == "ibkr":
             if domain != "global" or not use_ibkr:
                 continue
+            from .. import ibkr as ibkr_mod
+
+            targets = ibkr_mod.claimable(pending)
+            if not targets:
+                continue
             _run_optional_batch(
                 "ibkr",
-                pending,
+                targets,
                 settle=_settle,
                 quote_count=lambda: len(quotes),
                 notes=notes,
@@ -653,6 +658,10 @@ def get_quotes(
         ib_plist = [
             p for p in by_yahoo.values() if p.type == "global" and p.yahoo not in quotes
         ]
+        if ib_plist:
+            from .. import ibkr as ibkr_mod
+
+            ib_plist = ibkr_mod.claimable(ib_plist)
         if ib_plist:
             _emit("IBKR 批量行情")
             _run_optional_batch(

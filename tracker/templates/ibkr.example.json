@@ -1,10 +1,11 @@
 {
-  "_comment": "IB Gateway 配置模板。复制本文件为 ibkr.json 并按需修改 (ibkr.json 已被 .gitignore 忽略, 不会误提交敏感信息)。env IBKR_CONFIG 可指定其他配置文件路径; env IBKR_MODE 可覆盖 mode。mode=paper 模拟盘(4002) / live 实盘(4001); 写 \"port\" 可显式指定任意端口(如 TWS 7496/7497)。exchanges 键名与 contract_spec 读取的一致: 沪A=CN_SH (科创板=CN_STAR), 深A=CN_SZ, 北交所=BJ; 德股=DE (Xetra), 荷兰股=NL (Euronext Amsterdam); 日股=JP (东京 TSEJ); 韩股=KR (KOSPI 板, KOSDAQ 板=KR_KQ)。删除某个键即用内置默认路由。汇率需在 Client Portal 订阅 IDEALPRO 外汇行情 (Forex/TOP/ALL, 延迟行情对外汇无效); IBKR 无在岸 CNY, 代码按离岸 CNH 近似并在直盘/反向/经 USD 交叉间回退; 未订阅/无合约的失败会冷却后再试, 不影响 CFETS/Yahoo 兜底。",
+  "_comment": "IB Gateway 配置模板。复制本文件为 ibkr.json 并按需修改 (ibkr.json 已被 .gitignore 忽略, 不会误提交敏感信息)。env IBKR_CONFIG 可指定其他配置文件路径; env IBKR_MODE 可覆盖 mode。mode=paper 模拟盘(4002) / live 实盘(4001); 写 \"port\" 可显式指定任意端口(如 TWS 7496/7497)。exchanges 键名与 contract_spec 读取的一致: 沪A=CN_SH (科创板=CN_STAR), 深A=CN_SZ, 北交所=BJ; 德股=DE (Xetra), 荷兰股=NL (Euronext Amsterdam); 日股=JP (东京 TSEJ); 韩股=KR (KOSPI 板, KOSDAQ 板=KR_KQ)。删除某个键即用内置默认路由。skip_exchanges: 未订阅行情的交易所代号列表 (如 [\"TSE\",\"VENTURE\",\"LSEIOB1\",\"IBIS\"]), 命中的代码跳过 IBKR 行情/K线/股息率, 直接走后续源。汇率需在 Client Portal 订阅 IDEALPRO 外汇行情 (Forex/TOP/ALL, 延迟行情对外汇无效); IBKR 无在岸 CNY, 代码按离岸 CNH 近似并在直盘/反向/经 USD 交叉间回退; 未订阅/无合约的失败会冷却后再试, 不影响 CFETS/Yahoo 兜底。",
   "host": "127.0.0.1",
   "mode": "paper",
   "client_id": 17,
   "market_data_type": 3,
   "connect_timeout": 4,
+  "skip_exchanges": [],
   "exchanges": {
     "US": "SMART",
     "HK": "SEHK",

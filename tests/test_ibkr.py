@@ -465,6 +465,40 @@ def test_get_quotes_ibkr_skips_cn_and_crypto():
     assert not ibkr_mod._claims_global(parse("IX.DXY"))
 
 
+def test_skip_exchanges_filters_quotes_history_and_dividends(monkeypatch):
+    """skip_exchanges 命中的交易所不建立 IBKR 连接 / 不产生未订阅错误."""
+    from tracker.symbols import parse
+
+    cfg = {
+        "exchanges": {},
+        "skip_exchanges": ["TSE", "venture", "LSEIOB1", "IBIS"],
+    }
+    assert ibkr_mod.claims_symbol(parse("CKG.V"), cfg) is False
+    assert ibkr_mod.claims_symbol(parse("STGO.TO"), cfg) is False
+    assert ibkr_mod.claims_symbol(parse("KAP.IL"), cfg) is False
+    assert ibkr_mod.claims_symbol(parse("690D.DE"), cfg) is False
+    assert ibkr_mod.claims_symbol(parse("AAPL"), cfg) is True
+    assert ibkr_mod.claims_symbol(parse("600519.SS"), cfg) is False
+    assert [p.yahoo for p in ibkr_mod.claimable(
+        [parse("CKG.V"), parse("AAPL"), parse("690D.DE")], cfg
+    )] == ["AAPL"]
+
+    def _no_connect(cfg):
+        raise AssertionError("全跳过时不应建立 IBKR 连接")
+
+    monkeypatch.setattr(ibkr_mod, "_get_client", _no_connect)
+    assert ibkr_mod.get_quotes_ibkr(
+        [parse("CKG.V"), parse("STGO.TO"), parse("KAP.IL"), parse("690D.DE")],
+        cfg=cfg,
+    ) == ({}, None)
+    assert ibkr_mod.get_history_ibkr(
+        [parse("CKG.V")], months=12, cfg={"exchanges": {}, "skip_exchanges": ["VENTURE"]}
+    ) == ({}, None)
+    assert ibkr_mod.fetch_dividend_yields(
+        ["CKG.V", "690D.DE"], cfg=cfg
+    ) == {}
+
+
 def test_get_quotes_ibkr_claims_only_global(monkeypatch):
     """混批 (A股+美股+crypto+港股): 真函数内过滤 — A股/crypto 不进 IBKR 批次."""
     from tracker.symbols import parse
@@ -490,8 +524,9 @@ def test_get_quotes_ibkr_claims_only_global(monkeypatch):
 
     parsed = [parse(s) for s in ["600519.SS", "AAPL", "BTC-USD", "0700.HK"]]
     quotes, reason = ibkr_mod.get_quotes_ibkr(parsed)
-    # 只认领全球域: A股/crypto 不构建合约
-    assert built == ["AAPL", "0700.HK"]
+    # 只认领全球域: A股/crypto 不构建合约 (skip_exchanges 过滤与分块构造可能
+    # 分别调用 contract_spec, 这里只断言涉及的代码集合)
+    assert set(built) == {"AAPL", "0700.HK"}
     assert quotes == {} and reason is None
 
 

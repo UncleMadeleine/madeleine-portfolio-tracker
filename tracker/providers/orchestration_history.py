@@ -33,8 +33,13 @@ def _fetch_ordered_history(
 
     last_err: Exception | None = None
     for source_id in order:
-        if source_id == "ibkr" and (not use_ibkr or p.type != "global"):
-            continue
+        if source_id == "ibkr":
+            if not use_ibkr or p.type != "global":
+                continue
+            from .. import ibkr as ibkr_mod
+
+            if not ibkr_mod.claims_symbol(p):
+                continue
         if source_id == "longport":
             if not use_longport:
                 continue
@@ -148,25 +153,26 @@ def get_history(
     # 不先过滤会在 legacy 分支里对 CN 代码记一条「无历史数据」假失败; 上面的
     # ordered 分支同样用 p.type != "global" 跳过。
     if use_ibkr and p.type == "global":
-        try:
-            from .. import ibkr as ibkr_mod
+        from .. import ibkr as ibkr_mod
 
-            with health.span("history", "ibkr", p.yahoo) as sp:
-                ib_hist, reason = ibkr_mod.get_history_ibkr(
-                    [p], months, start_date=start_date, end_date=end_date
-                )
-                if p.yahoo in ib_hist:
-                    return ib_hist[p.yahoo]
-                sp.ok = False
-                sp.error = reason or "无历史数据"
-                if reason:
-                    import warnings
+        if ibkr_mod.claims_symbol(p):
+            try:
+                with health.span("history", "ibkr", p.yahoo) as sp:
+                    ib_hist, reason = ibkr_mod.get_history_ibkr(
+                        [p], months, start_date=start_date, end_date=end_date
+                    )
+                    if p.yahoo in ib_hist:
+                        return ib_hist[p.yahoo]
+                    sp.ok = False
+                    sp.error = reason or "无历史数据"
+                    if reason:
+                        import warnings
 
-                    warnings.warn(f"IBKR 历史数据不可用: {reason} (已回退)")
-        except Exception as e:  # noqa: BLE001 - IBKR 属可选增强
-            import warnings
+                        warnings.warn(f"IBKR 历史数据不可用: {reason} (已回退)")
+            except Exception as e:  # noqa: BLE001 - IBKR 属可选增强
+                import warnings
 
-            warnings.warn(f"IBKR 历史数据异常: {e}")
+                warnings.warn(f"IBKR 历史数据异常: {e}")
     if use_longport:
         try:
             from .. import longport as lp_mod

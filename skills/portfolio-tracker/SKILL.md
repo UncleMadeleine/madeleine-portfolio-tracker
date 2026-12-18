@@ -219,6 +219,8 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   - `exchanges` 键名与 `contract_spec` 读取的一致: US/HK/CN_SH/CN_STAR/CN_SZ/BJ/DE/NL/GB/GB_IOB
     (LSE 国际挂盘, 默认 `LSEIOB1`, 对应 `.IL` 后缀)/
     CA/CA_V (默认 `VENTURE`)/CA_CN/CA_NE/AU/JP/KR/KR_KQ/SG/BR;
+  - `skip_exchanges`: 未订阅行情的交易所代号列表 (如 `["TSE","VENTURE","LSEIOB1","IBIS"]`),
+    命中的代码跳过 IBKR 行情/K线/股息率, 直接走后续源;
     删除某个键即用内置默认路由
   - **开发 IBKR 相关功能前必读 `docs/ibkr-readonly-api.md`**: 本项目只用只读 API
     (行情/K线/汇率/持仓), 禁写 API (下单/撤单/订单信息查询, 只读模式下不可得)

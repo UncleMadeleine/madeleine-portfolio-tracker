@@ -681,7 +681,7 @@ tests/                  单元测试（离线, mock）
 
 ## 配置 IBKR 连接
 
-- `ibkr.json` 含连接参数与**交易所映射**（`exchanges`）。Gateway 模式：`"mode": "paper"` 模拟盘（4002）/ `"live"` 实盘（4001），默认 paper；写 `"port"` 可显式指定任意端口（如 TWS 7496/7497）。环境变量 `IBKR_MODE=live` 可临时覆盖
+- `ibkr.json` 含连接参数、**交易所映射**（`exchanges`）与**跳过取数的交易所列表**（`skip_exchanges`，如 `["TSE", "VENTURE", "LSEIOB1", "IBIS"]`；命中的代码不交给 IBKR 取行情/K线/股息率，直接走后续数据源，避免账户未订阅对应行情包时每轮报 Error 10089/354）。Gateway 模式：`"mode": "paper"` 模拟盘（4002）/ `"live"` 实盘（4001），默认 paper；写 `"port"` 可显式指定任意端口（如 TWS 7496/7497）。环境变量 `IBKR_MODE=live` 可临时覆盖
 - `client_id` 是多进程分槽的**起始值**：warm、Streamlit、CLI 各自通过 `var/ibkr-client-<id>.lock` 独占一个槽位（默认 17、18、19…），不同进程可同时连接 Gateway；无需手工为每个进程改 `ibkr.json`
 - 配置文件缺字段时自动继承模板/兜底值；所有下划线开头的字段（`_comment` / `_说明`）会被忽略
 - 不想在项目目录放配置文件时，可用环境变量指向其他路径：

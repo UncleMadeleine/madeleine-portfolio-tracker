@@ -18,6 +18,7 @@ import streamlit as st
 
 from . import settings, theme
 from .search_widget import render_symbol_search
+from .widgets import STATIC_SELECT_KW
 
 from tracker import ah_premium, charting, filings, valuation
 from tracker.util import format_pct as _fmt_pct
@@ -351,6 +352,7 @@ def _render_valuation() -> None:
         index=3,
         format_func=lambda m: f"近 {m} 个月",
         key="valuation_months",
+        **STATIC_SELECT_KW,
     )
     force = c_force.button(
         ":material/refresh: 强制刷新",

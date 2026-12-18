@@ -54,6 +54,7 @@ Madeleine Portfolio Tracker 是一款**本地优先**的投资组合追踪工具
 
 - Python ≥ 3.10
 - pip / venv（或 pipx / Docker，见下方「打包与分发」）
+- Streamlit 页面需要 Streamlit ≥ 1.56（下拉框使用 `filter_mode=None` 关闭移动端虚拟键盘）
 
 ### 安装
 
@@ -61,7 +62,7 @@ Madeleine Portfolio Tracker 是一款**本地优先**的投资组合追踪工具
 
 ```bash
 pip install madeleine-tracker          # 核心: CLI + 取数 (yfinance/akshare/pandas)
-pip install "madeleine-tracker[ui]"    # + Streamlit 页面 / plotly 图表
+pip install "madeleine-tracker[ui]"    # + Streamlit 页面 (需 Streamlit ≥ 1.56) / plotly 图表
 pip install "madeleine-tracker[all]"   # + IBKR / 长桥 可选增强
 # 或 pipx (自动隔离环境, 命令全局可用): pipx install "madeleine-tracker[ui]"
 ```
@@ -1020,7 +1021,7 @@ docker compose exec tracker tracker init   # 首次使用: 生成配置模板
 分发设计要点：
 
 - **依赖拆 extras**（`pyproject.toml`）：核心只装 `yfinance/akshare/pandas`；`[ui]` 才拖
-  streamlit/plotly；`[ibkr]`/`[longbridge]` 是可选增强（旧 `[longport]` extra 保留给旧 SDK；代码里本就惰性导入，未装自动回退）。
+  streamlit (≥ 1.56)/plotly；`[ibkr]`/`[longbridge]` 是可选增强（旧 `[longport]` extra 保留给旧 SDK；代码里本就惰性导入，未装自动回退）。
   Agent 用户装核心即可，不必拖 ~1GB 的 UI 依赖
 - **两个 console scripts**：`tracker`（= `python -m tracker.cli`）与 `tracker-ui`
   （= `streamlit run tracker/ui/app.py`，自动定位包内 app.py + 落深色主题）

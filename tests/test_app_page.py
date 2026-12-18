@@ -148,6 +148,9 @@ def test_watch_scope_picker_marks_its_effect(monkeypatch, tmp_path):
     box = at.selectbox(key="watch_scope")
     assert box.label == "自选范围"
     assert box.format_func("测试B") == "测试B (1)"
+    # 关闭输入过滤 = inputmode none: 移动端点开下拉不弹虚拟键盘, 避免键盘
+    # 挤压视口导致页面上下跳动 / 下拉层翻转闪动
+    assert box.proto.filter_mode == 3  # FILTER_MODE_NONE
 
     box.set_value("测试B").run()
     assert not at.exception, at.exception

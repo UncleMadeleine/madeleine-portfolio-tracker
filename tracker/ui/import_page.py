@@ -18,6 +18,7 @@ import streamlit as st
 from tracker import importer, longport as longport_mod, storage
 from tracker.storage import CorruptDataError
 from tracker.ui import theme
+from tracker.ui.widgets import STATIC_SELECT_KW
 from tracker.ui.issues import render_issue_summary
 
 _MODE_LABELS = {
@@ -82,6 +83,7 @@ def _ibkr_section(mode: str, on_saved) -> None:
         ["按配置", "paper 模拟 (4002)", "live 实盘 (4001)"],
         key="imp_ibkr_gw",
         help="对应 ibkr.json 的 mode; 「按配置」不覆盖配置文件",
+        **STATIC_SELECT_KW,
     )
     gw_mode = {"paper 模拟 (4002)": "paper", "live 实盘 (4001)": "live"}.get(gw)
     # 切换 paper/live 后旧预览对应的是另一个账户: 直接丢弃, 避免直接用旧
@@ -220,6 +222,7 @@ def _wallet_section(mode: str, on_saved) -> None:
         sorted(wallet_mod._SUPPORTED_CHAINS),
         format_func=lambda c: wallet_mod.CHAIN_LABELS.get(c, c),
         key="imp_wallet_chain",
+        **STATIC_SELECT_KW,
     )
     w_addr = st.text_input(
         "地址 (EVM: 0x+40位hex; TRON: 'T'开头34字符; Solana: base58)",
@@ -232,6 +235,7 @@ def _wallet_section(mode: str, on_saved) -> None:
         key="imp_wallet_base",
         help="USDT/USDC 与 USD 等价估值 (稳定币口径), 生成的代码统一为 TOKEN-USD; "
         "EUR/CNY 按对应法币计价。",
+        **STATIC_SELECT_KW,
     )
     if st.button("查询余额", icon=":material/search:", key="imp_wallet_query"):
         if not w_addr.strip():

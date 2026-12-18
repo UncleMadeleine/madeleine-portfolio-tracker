@@ -10,6 +10,7 @@ import streamlit as st
 
 from . import settings as S, theme
 from .source_order_ui import render_source_order_editor
+from .widgets import STATIC_SELECT_KW
 from tracker import eodhd as eodhd_mod
 from tracker import source_order as so
 from tracker import storage
@@ -261,6 +262,7 @@ def render_settings_page() -> None:
         key="set_base_currency",
         on_change=_save_base,
         help="组合市值/盈亏的换算货币; CLI snapshot 默认也读取该值",
+        **STATIC_SELECT_KW,
     )
     if saved_base not in S.BASE_CURRENCIES:
         st.info(

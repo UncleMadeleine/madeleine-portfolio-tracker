@@ -15,6 +15,7 @@ import streamlit as st
 
 from tracker import search
 from tracker.providers import PROVIDERS
+from tracker.ui.widgets import STATIC_SELECT_KW
 
 _LABELS = {
     "cn": "🇨🇳 A股/北交所",
@@ -85,4 +86,5 @@ def render_symbol_search(
             key=key,
             on_change=_pick,
             placeholder=f"{len(options)} 条匹配, 选择以填入代码...",
+            **STATIC_SELECT_KW,
         )

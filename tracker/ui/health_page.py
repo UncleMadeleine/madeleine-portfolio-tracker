@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from . import theme
+from .widgets import STATIC_SELECT_KW
 
 from tracker import health
 
@@ -323,6 +324,7 @@ def render_health_page() -> None:
         index=1,
         format_func=lambda h: f"近 {h} 小时" if h < 168 else "近 7 天",
         key="health_window",
+        **STATIC_SELECT_KW,
     )
     probe = c3.button("主动探测", help="联网打一次行情/汇率, 约数秒到十几秒")
     if c2.button("刷新", help="清掉 30s 页面缓存并重新读取"):

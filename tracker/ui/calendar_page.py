@@ -34,6 +34,7 @@ from tracker.services.watchlist import entries_for
 from tracker.source_order import display_source
 from tracker.symbols import parse
 from tracker.ui import theme
+from tracker.ui.widgets import STATIC_SELECT_KW
 from tracker.ui.progress import FetchProgress
 from tracker.watchlist import load_watchlist
 
@@ -279,10 +280,12 @@ def render_calendar_page() -> None:
                 if not lists
                 else ["持仓+自选", "仅持仓", "仅自选", "仅自选列表"]
             )
-            st.selectbox("范围", scope_opts, key="cal_scope")
+            st.selectbox("范围", scope_opts, key="cal_scope", **STATIC_SELECT_KW)
         with c2:
             if st.session_state.get("cal_scope") == "仅自选列表":
-                st.selectbox("自选列表", ["全部"] + lists, key="cal_list")
+                st.selectbox(
+                    "自选列表", ["全部"] + lists, key="cal_list", **STATIC_SELECT_KW
+                )
             else:
                 st.caption("旧数据先展示, 后台自动刷新 · 磁盘缓存 6 小时")
         with c3:
@@ -292,6 +295,7 @@ def render_calendar_page() -> None:
                 index=0,
                 format_func=lambda m: f"{m} 个月 (本月起)",
                 key="cal_months",
+                **STATIC_SELECT_KW,
             )
         use_longport = c4.checkbox(
             "长桥兜底",

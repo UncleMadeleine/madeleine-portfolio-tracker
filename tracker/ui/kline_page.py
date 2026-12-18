@@ -38,6 +38,7 @@ from .kline_state import (  # noqa: F401 - 兼容再导出
     set_quick_symbols,
 )
 from .search_widget import render_symbol_search
+from .widgets import STATIC_SELECT_KW
 
 from tracker import charting, fx, mcap, prices
 from tracker.symbols import type_for_symbol
@@ -422,6 +423,7 @@ def render_compare_controls(
         index=2,
         format_func=lambda m: f"近 {m} 个月",
         key="compare_months",
+        **STATIC_SELECT_KW,
     )
     cmp_period = c3.selectbox(
         "周期",
@@ -429,6 +431,7 @@ def render_compare_controls(
         index=0,
         format_func=lambda v: charting.PERIOD_LABELS[v],
         key="compare_period",
+        **STATIC_SELECT_KW,
     )
     metric = c5.selectbox(
         "指标",
@@ -437,6 +440,7 @@ def render_compare_controls(
         key="compare_metric",
         help="市值: 历史总市值对比 (A股为东财历史总市值; 美股/港股等为历史股本×收盘价, "
         "缺失时按当前市值近似; 统一折算币种, crypto/指数无市值语义)",
+        **STATIC_SELECT_KW,
     )
     norm = c4.toggle("归一化 (起点=100)", value=True, key="compare_norm")
     force_refresh = st.button(
@@ -478,8 +482,12 @@ def render_compare_controls(
             ):
                 if st.session_state.get(key) not in sel:
                     st.session_state[key] = default
-            ratio_num = r2.selectbox("比例线分子", sel, key="compare_ratio_num")
-            ratio_den = r3.selectbox("比例线分母", sel, key="compare_ratio_den")
+            ratio_num = r2.selectbox(
+                "比例线分子", sel, key="compare_ratio_num", **STATIC_SELECT_KW
+            )
+            ratio_den = r3.selectbox(
+                "比例线分母", sel, key="compare_ratio_den", **STATIC_SELECT_KW
+            )
             try:
                 diff_ccy = prices.effective_currency(
                     ratio_num
@@ -851,6 +859,7 @@ def render_kline_controls(
             index=2,
             format_func=lambda m: f"近 {m} 个月",
             key="kline_months",
+            **STATIC_SELECT_KW,
         )
     kperiod = c3.selectbox(
         "周期",
@@ -858,6 +867,7 @@ def render_kline_controls(
         index=0,
         format_func=lambda v: charting.PERIOD_LABELS[v],
         key="kline_period",
+        **STATIC_SELECT_KW,
     )
     # 提交门控 (两种模式共用): 代码变化 (回车/快捷 pill/搜索选择) 或点「查询」
     # 才算提交; 首次渲染只记录输入框当前值, 不视为提交 (页面启动不预加载任何
@@ -1206,6 +1216,7 @@ def render_crypto_compare_controls(
         index=2,
         format_func=lambda m: f"近 {m} 个月",
         key="crypto_compare_months",
+        **STATIC_SELECT_KW,
     )
     ccmp_period = c3.selectbox(
         "周期",
@@ -1213,6 +1224,7 @@ def render_crypto_compare_controls(
         index=0,
         format_func=lambda v: charting.PERIOD_LABELS[v],
         key="crypto_compare_period",
+        **STATIC_SELECT_KW,
     )
     force_refresh = st.button(
         ":material/refresh: 强制刷新",

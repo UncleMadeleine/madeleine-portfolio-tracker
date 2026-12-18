@@ -13,6 +13,7 @@ import streamlit as st
 
 from tracker import storage, wallet_history
 from tracker.ui import theme
+from tracker.ui.widgets import STATIC_SELECT_KW
 from tracker.wallet import CHAIN_LABELS
 from tracker.wallet_nav import compute_wallet_nav
 
@@ -184,6 +185,7 @@ def render_wallet_page() -> None:
             list(CHAIN_LABELS),
             format_func=lambda c: CHAIN_LABELS.get(c, c),
             key="wallet_nav_chain",
+            **STATIC_SELECT_KW,
         )
         address = c2.text_input(
             "地址",
@@ -195,12 +197,14 @@ def render_wallet_page() -> None:
             _BASES,
             index=_BASES.index(default_base),
             key="wallet_nav_base",
+            **STATIC_SELECT_KW,
         )
         range_label = c4.selectbox(
             "区间",
             list(_RANGES),
             index=2,
             key="wallet_nav_range",
+            **STATIC_SELECT_KW,
         )
         days = _RANGES[range_label]
         st.caption(f"数据源: {_CHAIN_NOTES.get(chain, '—')}")

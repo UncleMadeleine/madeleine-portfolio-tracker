@@ -37,7 +37,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ui = [
-    "streamlit>=1.40.0",
+    "streamlit>=1.56.0",
     "plotly>=5.24.0",
     "pillow>=9.2.0",
 ]

@@ -75,6 +75,7 @@ from tracker.services.watchlist import (
     triggered_entries,
 )
 from tracker.ui import settings as S, theme
+from tracker.ui.widgets import STATIC_SELECT_KW
 from tracker.ui.issues import render_issue_summary
 from tracker.ui.kline_page import set_quick_symbols
 
@@ -419,6 +420,7 @@ def render_portfolio_page() -> None:
             "只筛选「自选观察」与自选阈值提醒; 持仓明细、KPI 与净值走势"
             "始终统计全部持仓 (行情也只拉持仓 + 所选列表, 加快首屏)。"
         ),
+        **STATIC_SELECT_KW,
     )
     # 「刷新选中」按钮在表格下方, 回调只把代码暂存; 这里取一次即清, 本次
     # 渲染只回源这几只 (不重拉整个范围), 下轮 rerun 不会重复刷新。
@@ -797,6 +799,7 @@ def render_portfolio_page() -> None:
                 key="watch_sort",
                 label_visibility="collapsed",
                 width=200,
+                **STATIC_SELECT_KW,
             )
             trig = trig_all
             # 批量行情失败时 wissues 可能上百条: 逐条 caption 会把自选表挤到

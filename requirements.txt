@@ -9,7 +9,7 @@ ib_async>=1.0.0
 # 长桥: 优先 longbridge, 旧 longport 仅作回退
 longbridge>=4.3.0
 longport>=4.3.0
-streamlit>=1.40.0
+streamlit>=1.56.0
 plotly>=5.24.0
 pillow>=9.2.0
 pandas>=2.0.0

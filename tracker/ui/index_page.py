@@ -12,6 +12,7 @@ import streamlit as st
 from . import settings, theme
 from .issues import render_issue_summary
 from .kline_page import render_kline_view
+from .widgets import STATIC_SELECT_KW
 
 from tracker import charting, index_erp, index_overlays, index_ratios, prices
 from tracker.symbols import INDEX_CATALOG, index_allows_nonpositive, index_groups, index_label
@@ -44,6 +45,7 @@ def render_index_page() -> None:
         if "美元指数 (美元/利率)" in labels
         else 0,
         key="index_symbol",
+        **STATIC_SELECT_KW,
     )
     imonths = r1_col.selectbox(
         "范围",
@@ -51,6 +53,7 @@ def render_index_page() -> None:
         index=2,
         format_func=lambda m: f"近 {m} 个月",
         key="index_months",
+        **STATIC_SELECT_KW,
     )
     imas = st.multiselect(
         "均线",
@@ -92,6 +95,7 @@ def render_index_page() -> None:
         if native == "daily"
         else f"该指数数据源为{charting.PERIOD_LABELS[native]}, 更细周期不可用",
         key="index_period",
+        **STATIC_SELECT_KW,
     )
     # 可选叠加指标 (默认关闭): 金银比/金油比, FRED ICE BofA OAS 信用利差,
     # 或现成的股债性价比/ERP 序列. 均画在独立左侧价轴, 不挤压蜡烛的右侧价格轴.
@@ -105,6 +109,7 @@ def render_index_page() -> None:
         "信用利差为 FRED 日频 ICE BofA OAS (单位百分点), "
         "作为 CDS 的免费代理, 约 3 年滚动窗口; "
         "ERP 为数据商直接给出的股债利差 (沪深300 日频 / 标普500 月频)",
+        **STATIC_SELECT_KW,
     )
     ratio_preset = index_ratios.preset_for_label(overlay_label)
     series_preset = index_overlays.series_preset_for_label(overlay_label)

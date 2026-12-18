@@ -566,21 +566,44 @@ def clear_health_events() -> int:
         return 0
 
 
+def _ohlc_key_symbol(key: str) -> str:
+    """ohlc_cache 存储键 → 所属规范代码.
+
+    ``get_ohlc`` 写入的键可能带源签名后缀 (``SYMBOL|a0i1l1cauto|o...``),
+    指数 K线键为 ``index:SYMBOL|o...``。健康覆盖按裸代码查缓存, 不能拿
+    精确 ``symbol IN (...)`` 匹配, 否则复合键会被误报成「无 K线缓存」。
+    """
+    sym = str(key or "")
+    if sym.startswith("index:"):
+        sym = sym[len("index:"):]
+    return sym.split("|", 1)[0]
+
+
 def ohlc_freshness(symbols: list[str], now: float | None = None) -> dict[str, float]:
-    """每只代码最近一次 K线缓存年龄 (秒); 无缓存者不在返回值中."""
+    """每只代码最近一次 K线缓存年龄 (秒); 无缓存者不在返回值中.
+
+    兼容裸代码键与带源签名/指数前缀的复合键; 同一代码多个签名/月份取
+    最新一条的年龄。
+    """
     if not symbols:
         return {}
     now = time.time() if now is None else now
+    wanted = {str(s) for s in symbols}
+    rows = _read_all(
+        "SELECT symbol, MAX(fetched_at) FROM ohlc_cache GROUP BY symbol",
+        [],
+    )
     out: dict[str, float] = {}
-    for chunk in _chunks(list(symbols)):
-        rows = _read_all(
-            f"SELECT symbol, MAX(fetched_at) FROM ohlc_cache "
-            f"WHERE symbol IN ({','.join('?' * len(chunk))}) GROUP BY symbol",
-            list(chunk),
-        )
-        for sym, ts in rows:
-            if ts is not None:
-                out[str(sym)] = max(0.0, now - float(ts))
+    for key, ts in rows:
+        if ts is None:
+            continue
+        sym = _ohlc_key_symbol(key)
+        if sym not in wanted:
+            continue
+        age = max(0.0, now - float(ts))
+        prev = out.get(sym)
+        if prev is None or age < prev:
+            out[sym] = age
     return out
 
 

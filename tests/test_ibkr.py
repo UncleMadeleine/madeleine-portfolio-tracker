@@ -156,10 +156,11 @@ def test_contract_spec_all_markets():
         ("ASML.AS", ContractSpec("ASML", "AEB", "EUR")),
         ("BP.L", ContractSpec("BP.", "LSE", "GBP")),
         ("LSEG.L", ContractSpec("LSEG.", "LSE", "GBP")),
-        # LSE 国际挂盘 (IOB): .IL symbol 不带尾点, 币种混杂 (KAP=USD) 故留空
-        ("KAP.IL", ContractSpec("KAP", "IOB", "")),
+        # LSE 国际挂盘 (IOB): IBKR 实际交易所代号 LSEIOB1; .IL symbol 不带
+        # 尾点, 币种混杂 (KAP=USD) 故留空
+        ("KAP.IL", ContractSpec("KAP", "LSEIOB1", "")),
         ("RY.TO", ContractSpec("RY", "TSE", "CAD")),
-        ("X.V", ContractSpec("X", "TSXV", "CAD")),
+        ("X.V", ContractSpec("X", "VENTURE", "CAD")),
         ("ABC.CN", ContractSpec("ABC", "CSE", "CAD")),
         ("DEF.NE", ContractSpec("DEF", "NEOE", "CAD")),
         ("BHP.AX", ContractSpec("BHP", "ASX", "AUD")),
@@ -182,6 +183,14 @@ def test_contract_spec_all_markets():
 def test_contract_spec_exchange_override():
     spec = contract_spec(parse("600519.SS"), exchanges={"CN_SH": "SEHKNTL2"})
     assert spec == ContractSpec("600519", "SEHKNTL2", "CNH")
+
+
+def test_contract_spec_normalizes_legacy_exchange_aliases():
+    """旧 ibkr.json 里的 IOB/TSXV 别名自动归一到 IBKR 实际接受的代号."""
+    spec = contract_spec(parse("KAP.IL"), exchanges={"GB_IOB": "IOB"})
+    assert spec == ContractSpec("KAP", "LSEIOB1", "")
+    spec = contract_spec(parse("X.V"), exchanges={"CA_V": "TSXV"})
+    assert spec == ContractSpec("X", "VENTURE", "CAD")
 
 
 def test_contract_spec_ca_cse_neo_override():
@@ -331,6 +340,7 @@ def test_ibkr_to_yahoo_mappings():
         (("LSEG.", "LSE", "", "GBP"), "LSEG.L"),
         (("RY", "TSE", "", "CAD"), "RY.TO"),
         (("X", "TSXV", "", "CAD"), "X.V"),
+        (("X", "VENTURE", "", "CAD"), "X.V"),
         (("ABC", "CSE", "", "CAD"), "ABC.CN"),
         (("DEF", "NEOEX", "", "CAD"), "DEF.NE"),
         (("BHP", "ASX", "", "AUD"), "BHP.AX"),
@@ -357,9 +367,12 @@ def test_ibkr_to_yahoo_mappings():
         # LSE 国际挂盘 (IOB): Kazatomprom GDR (KAP.IL, IOB/USD)。落进 USD 兜底
         # 会拼出裸 KAP 被当成美股, 而该代码在美股已退市 (KapStone) → 无行情
         (("KAP", "IOB", "", "USD"), "KAP.IL"),
+        (("KAP", "LSEIOB1", "", "USD"), "KAP.IL"),
+        (("KAP", "LSEIOB1", "LSEIOB1", "USD"), "KAP.IL"),
         (("KAP", "IOB", "IOB", "USD"), "KAP.IL"),
         # SMART 路由的 IOB 合约: 真实交易所只在 primaryExchange 上
         (("KAP", "SMART", "IOB", "USD"), "KAP.IL"),
+        (("KAP", "SMART", "LSEIOB1", "USD"), "KAP.IL"),
         (("KAP", "IOB", "IOB", "GBP"), "KAP.IL"),
         (("ZZZ", "FOO", "", "ZZZ"), None),
     ]
@@ -1461,6 +1474,21 @@ class TestIbkrNegativeCacheAndUnavailableScope:
         )
         assert quotes == {} and reason is None
         assert ibkr_mod._no_data_until == 0.0
+        # 已知无此合约: 冷却期内不再重复 qualify (避免每轮刷 Error 200)
+        calls = {"qualify": 0}
+
+        class _CountingIB(_IB):
+            def qualifyContracts(self, *contracts):
+                calls["qualify"] += 1
+                return [None for _ in contracts]
+
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: _CountingIB())
+        quotes2, reason2 = ibkr_mod.get_quotes_ibkr(
+            [parse("BAD")], cfg={"exchanges": {}}
+        )
+        assert quotes2 == {} and reason2 is None
+        assert calls["qualify"] == 0
+        ibkr_mod._bad_contracts_until.clear()
 
     def test_unavailable_cooldown_is_scoped_to_failed_target(self, monkeypatch):
         """paper 连接失败的 60s 冷却不应挡住切到 live 的首次尝试."""

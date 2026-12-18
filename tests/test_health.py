@@ -177,6 +177,45 @@ def test_coverage_has_no_gap_when_quote_and_ohlc_cached():
     assert cov["symbols"]["fresh"] == 1
 
 
+def test_coverage_matches_composite_ohlc_cache_key():
+    """真实 get_ohlc 写入的键带源签名后缀, 覆盖检查不能误报无 K线缓存."""
+    storage.save_portfolio(
+        {
+            "base_currency": "CNY",
+            "holdings": [{"symbol": "0700.HK", "quantity": 10, "avg_cost": 300}],
+        },
+        storage.PORTFOLIO_PATH,
+    )
+    cache_mod.set_cached(
+        {
+            "0700.HK": Quote(
+                symbol="0700.HK",
+                name="腾讯控股",
+                price=400.0,
+                prev_close=395.0,
+                change_pct=1.2,
+                currency="HKD",
+                source="yfinance",
+            )
+        }
+    )
+    df = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2024-01-02", "2024-01-03"]),
+            "open": [1.0, 1.0],
+            "high": [1.0, 1.0],
+            "low": [1.0, 1.0],
+            "close": [1.0, 1.0],
+        }
+    )
+    cache_mod.set_ohlc_cached("0700.HK|a0i1l1cauto|o0cc5ba308486", 12, df)
+    cov = health.coverage()
+    assert cov["gaps"] == []
+    item = next(i for i in cov["items"] if i["symbol"] == "0700.HK")
+    assert item["ohlc_status"] != "missing"
+    assert item["ohlc_age_seconds"] is not None
+
+
 def test_coverage_reports_missing_fx():
     storage.save_portfolio(
         {

@@ -111,6 +111,23 @@ _IBKR_DIV_BUDGET = 16.0  # 整次兜底的总预算 (s), 超出放弃剩余块
 # 否则每次冷启动都要白等块超时后才落默认源
 _IBKR_NO_DATA_TTL = 300.0
 _no_data_until: float = 0.0
+# 合约名合格但 IBKR 查无此合约 (Error 200) 的代码: 静态无效代码每轮保温都会
+# 重复打一遍 qualify/报错, 记 6h 冷却跳过, 失败提示仍由上一源回退覆盖。
+_IBKR_BAD_CONTRACT_TTL = 6 * 3600.0
+_bad_contracts_until: dict[str, float] = {}
+
+#: 旧配置/旧模板里用过、但 IBKR 合约库实际不接受的交易所代号别名
+_IBKR_EXCHANGE_ALIASES = {
+    "IOB": "LSEIOB1",
+    "TSXV": "VENTURE",
+}
+
+
+def _exchange_code(exchanges: dict, key: str, default: str) -> str:
+    """读交易所映射并把旧别名归一为 IBKR 实际代号."""
+    raw = exchanges.get(key, default)
+    val = str(raw or default).strip()
+    return _IBKR_EXCHANGE_ALIASES.get(val.upper(), val)
 
 # 历史K线分块: IBKR 1 日K单次请求上限 365 D (超限直接拒单, 进而静默回落
 # yfinance), 5 年 (60 个月) 区间必须按此宽度分块从 end 往回拼。endDateTime
@@ -153,6 +170,7 @@ def _clear_session_guards() -> None:
     """清空与连接/账户绑定的进程内失败冷却."""
     global _no_data_until
     _no_data_until = 0.0
+    _bad_contracts_until.clear()
     with _fx_fail_lock:
         _fx_fail_until.clear()
     reset_history_fail()
@@ -436,14 +454,14 @@ def contract_spec(p: ParsedSymbol, exchanges: dict | None = None) -> ContractSpe
             # symbol 不带尾点 (尾点是 LSE 主板合约库的怪癖), 且币种混杂 (KAP=USD,
             # 亦有 GBP/EUR 计价线) —— 留空 currency 让 IBKR 按代码补全, 真实币种从
             # ticker.contract.currency 读回 (同港股/SGX 多币种柜台的处理)
-            return ContractSpec(code, ex.get("GB_IOB", "IOB"), "")
+            return ContractSpec(code, _exchange_code(ex, "GB_IOB", "LSEIOB1"), "")
         # LSE 合约 symbol 带尾点 (BP./HSBA./VOD.); 裸代码 qualify 查无合约
         return ContractSpec(code + ".", ex.get("GB", "LSE"), "GBP")
     if p.market is Market.CA:
         # 加拿大三所: TSX(TSE) / TSXV(TSXV) / CSE(CSE) / NEO(Cboe Canada, NEOE);
         # .CN/.NE 误入 TSE 会让 qualifyContracts 报无安全定义
         if suffix == "V":
-            return ContractSpec(code, ex.get("CA_V", "TSXV"), "CAD")
+            return ContractSpec(code, _exchange_code(ex, "CA_V", "VENTURE"), "CAD")
         if suffix == "CN":
             return ContractSpec(code, ex.get("CA_CN", "CSE"), "CAD")
         if suffix == "NE":
@@ -569,8 +587,16 @@ def get_quotes_ibkr(
     global _no_data_until
     with _io_lock:
         # 刚检测过「连上但零行情」(无订阅): TTL 内跳过, 不重复白等块超时
-        if time.time() < _no_data_until:
+        now = time.time()
+        if now < _no_data_until:
             return {}, "暂无行情数据 (刚检测过, 稍后自动重试), 已回退默认数据源"
+        # 已知 IBKR 合约库查无此代码 (Error 200): 冷却期内不再每轮重试
+        expired = [k for k, until in _bad_contracts_until.items() if until <= now]
+        for k in expired:
+            _bad_contracts_until.pop(k, None)
+        claimed = [p for p in claimed if p.yahoo not in _bad_contracts_until]
+        if not claimed:
+            return {}, None
         cfg = cfg or load_config()
         ib = _get_client(cfg)
         if ib is None:
@@ -648,6 +674,11 @@ def _qualify_contract_pairs(
             for y, c in pairs
             if id(c) in ok_ids or getattr(c, "conId", 0)
         ]
+    good_yahoo = {y for _c, y in good}
+    until = time.time() + _IBKR_BAD_CONTRACT_TTL
+    for y, c in pairs:
+        if y not in good_yahoo and not getattr(c, "conId", 0):
+            _bad_contracts_until[y] = until
     return good
 
 
@@ -914,8 +945,9 @@ def ibkr_to_yahoo(
     # IOB 合约币种混杂 (KAP=USD, 亦有 GBP/EUR 计价线), 按 ccy 落进 GBP 分支会
     # 拼出 .L (KAP.L, yfinance 无此代码)、落进 USD 分支会拼出裸代码 KAP 被当成
     # 美股 —— 而该代码在美股早已退市 (KapStone), 取数必然无行情结果。
-    # SMART 路由的 IOB 合约经 exkey=primaryExchange 归一本分支。
-    if exkey == "IOB":
+    # IBKR 实际交易所代号为 LSEIOB1 (旧代码/旧配置写 IOB); SMART 路由经
+    # exkey=primaryExchange 归一本分支。
+    if exkey in ("IOB", "LSEIOB1"):
         return f"{sym}.IL"
     if ccy in ("GBP", "GBX") or exkey in ("LSE", "LSEETF"):
         return f"{sym}.L"
@@ -943,8 +975,10 @@ def ibkr_to_yahoo(
         return f"{sym}.KQ"
     if ccy == "KRW" or exkey in ("KRX", "KSE", "XKRX"):
         return f"{sym}.KS"
-    if ccy == "CAD" or exkey in ("TSE", "TSXV", "TSX", "CDGX"):
-        return f"{sym}.V" if exkey == "TSXV" else f"{sym}.TO"
+    if ccy == "CAD" or exkey in ("TSE", "VENTURE", "TSXV", "TSX", "CDGX"):
+        return (
+            f"{sym}.V" if exkey in ("VENTURE", "TSXV") else f"{sym}.TO"
+        )
     if ccy == "USD" or exkey in (
         "SMART",
         "NYSE",

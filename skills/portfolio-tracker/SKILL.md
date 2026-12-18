@@ -217,8 +217,8 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
   - 缺字段自动继承模板/兜底值; 所有下划线开头的键 (`_comment`/`_说明`) 被忽略
   - Gateway 端口由 `mode` 决定 (paper=4002 / live=4001), 显式 `"port"` 优先, env `IBKR_MODE` 可临时覆盖
   - `exchanges` 键名与 `contract_spec` 读取的一致: US/HK/CN_SH/CN_STAR/CN_SZ/BJ/DE/NL/GB/GB_IOB
-    (LSE 国际挂盘, 默认 `LSEIOB1`, 旧写法 `IOB` 自动归一, 对应 `.IL` 后缀)/
-    CA/CA_V (`VENTURE`, 旧写法 `TSXV` 自动归一)/CA_CN/CA_NE/AU/JP/KR/KR_KQ/SG/BR;
+    (LSE 国际挂盘, 默认 `LSEIOB1`, 对应 `.IL` 后缀)/
+    CA/CA_V (默认 `VENTURE`)/CA_CN/CA_NE/AU/JP/KR/KR_KQ/SG/BR;
     删除某个键即用内置默认路由
   - **开发 IBKR 相关功能前必读 `docs/ibkr-readonly-api.md`**: 本项目只用只读 API
     (行情/K线/汇率/持仓), 禁写 API (下单/撤单/订单信息查询, 只读模式下不可得)

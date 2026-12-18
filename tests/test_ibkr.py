@@ -185,14 +185,6 @@ def test_contract_spec_exchange_override():
     assert spec == ContractSpec("600519", "SEHKNTL2", "CNH")
 
 
-def test_contract_spec_normalizes_legacy_exchange_aliases():
-    """旧 ibkr.json 里的 IOB/TSXV 别名自动归一到 IBKR 实际接受的代号."""
-    spec = contract_spec(parse("KAP.IL"), exchanges={"GB_IOB": "IOB"})
-    assert spec == ContractSpec("KAP", "LSEIOB1", "")
-    spec = contract_spec(parse("X.V"), exchanges={"CA_V": "TSXV"})
-    assert spec == ContractSpec("X", "VENTURE", "CAD")
-
-
 def test_contract_spec_ca_cse_neo_override():
     """CA_CN / CA_NE 可用配置覆写 (与 CA_V 同一惯例)."""
     spec = contract_spec(parse("ABC.CN"), exchanges={"CA_CN": "CSE"})

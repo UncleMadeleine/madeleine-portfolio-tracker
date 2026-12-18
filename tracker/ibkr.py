@@ -116,19 +116,6 @@ _no_data_until: float = 0.0
 _IBKR_BAD_CONTRACT_TTL = 6 * 3600.0
 _bad_contracts_until: dict[str, float] = {}
 
-#: 旧配置/旧模板里用过、但 IBKR 合约库实际不接受的交易所代号别名
-_IBKR_EXCHANGE_ALIASES = {
-    "IOB": "LSEIOB1",
-    "TSXV": "VENTURE",
-}
-
-
-def _exchange_code(exchanges: dict, key: str, default: str) -> str:
-    """读交易所映射并把旧别名归一为 IBKR 实际代号."""
-    raw = exchanges.get(key, default)
-    val = str(raw or default).strip()
-    return _IBKR_EXCHANGE_ALIASES.get(val.upper(), val)
-
 # 历史K线分块: IBKR 1 日K单次请求上限 365 D (超限直接拒单, 进而静默回落
 # yfinance), 5 年 (60 个月) 区间必须按此宽度分块从 end 往回拼。endDateTime
 # 含当日, 故每块回退 (窗口宽+1) 天, 块间天然无重叠; 仍按 date 去重兜底。
@@ -454,14 +441,14 @@ def contract_spec(p: ParsedSymbol, exchanges: dict | None = None) -> ContractSpe
             # symbol 不带尾点 (尾点是 LSE 主板合约库的怪癖), 且币种混杂 (KAP=USD,
             # 亦有 GBP/EUR 计价线) —— 留空 currency 让 IBKR 按代码补全, 真实币种从
             # ticker.contract.currency 读回 (同港股/SGX 多币种柜台的处理)
-            return ContractSpec(code, _exchange_code(ex, "GB_IOB", "LSEIOB1"), "")
+            return ContractSpec(code, ex.get("GB_IOB", "LSEIOB1"), "")
         # LSE 合约 symbol 带尾点 (BP./HSBA./VOD.); 裸代码 qualify 查无合约
         return ContractSpec(code + ".", ex.get("GB", "LSE"), "GBP")
     if p.market is Market.CA:
         # 加拿大三所: TSX(TSE) / TSXV(TSXV) / CSE(CSE) / NEO(Cboe Canada, NEOE);
         # .CN/.NE 误入 TSE 会让 qualifyContracts 报无安全定义
         if suffix == "V":
-            return ContractSpec(code, _exchange_code(ex, "CA_V", "VENTURE"), "CAD")
+            return ContractSpec(code, ex.get("CA_V", "VENTURE"), "CAD")
         if suffix == "CN":
             return ContractSpec(code, ex.get("CA_CN", "CSE"), "CAD")
         if suffix == "NE":

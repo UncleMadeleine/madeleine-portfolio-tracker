@@ -126,6 +126,15 @@ is not available"）判定。
 7. **加拿大产品 API 交易限制**（官方 Limitations 页）：Interactive Brokers
    Canada 账户不允许通过 API 提交加拿大交易所订单——只读取数不受影响，
    但再次印证本项目不做交易的方向。
+8. **未订阅行情交易所**：账户只订阅部分市场时，在 `ibkr.json` 的 `skip_exchanges`
+   填入交易所代号（如 `TSE` / `VENTURE` / `LSEIOB1` / `IBIS`），命中的代码完全跳过
+   IBKR、直接走后续数据源；否则每轮会报 Error 10089/354（未订阅/无行情权限）。
+   `ibkr.json` 的 `exchanges` 可覆盖各市场默认交易所映射；映射键与
+   `tracker/ibkr.py` 的 `contract_spec` 一致。
+9. **并发连接与 clientId**：`ibkr.json` 的 `client_id` 只是起始槽位，
+   warm / UI / CLI 通过 `tracker/ibkr_client_ids.py` 用 `var/ibkr-client-<id>.lock`
+   自动顺延独占空闲 clientId；Gateway 报文 Error 326（client id already in use）
+   时会自动换下一个槽位重试。不要为每个进程写死同一个 clientId。
 
 ### 汇率（CASH 合约）的两个坑
 

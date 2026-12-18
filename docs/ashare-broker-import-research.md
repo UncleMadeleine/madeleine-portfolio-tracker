@@ -1,7 +1,7 @@
 # A股券商持仓导入可行性调研报告
 
-> 分支：`feature/ashare-broker-import`
-> 日期：2025-09-13
+> 分支：`feature/ashare-broker-import`（调研时分支；方案 E 已落地并合入 `main`）
+> 日期：2025-09-13（2026-12-18 补充落地实现说明，见文末第八节）
 > 背景：项目已支持通过 IBKR（Interactive Brokers）的 TWS/IB Gateway API 同步真实持仓
 > （见 `tracker/ibkr.py` / `tracker/ibkr_sync.py`）。本报告调研能否类似地支持 A股券商
 > （东方财富/同花顺/华泰等）的持仓数据导入。
@@ -208,3 +208,58 @@ akshare 是项目已依赖的行情库（`tracker/prices.py` 中 `_akshare_quote
 - miniQMT 跨平台代理：https://github.com/georgezhu08/xqshare 、https://github.com/atompilot/qmt-bridge
 - 监管收紧个人程序化接入：https://m.cls.cn/detail/2480831
 - 掘金量化 CSV 文件单格式：https://www.myquant.cn/docs/subject/scanner_v2_csv_guide
+
+---
+
+## 八、落地实现补充（合入 main 后的实际实现）
+
+> 本节记录调研/原型之后的实际实现与边界，以 `tracker/ashare_sync.py`、`tracker/importer.py`
+> 和 `README.md`「A股券商文件导入」为准；上文第三～五节为调研时的背景与方案对比。
+
+### 入口与写入
+
+- 统一入口：`tracker import file <持仓.csv|.xlsx> [--dry-run] [--overwrite] [--json]`
+  （页面：「导入」页 →「券商文件」tab）；兼容入口 `python -m tracker.ashare_sync <file>`。
+- 默认追加合并（按代码更新数量/成本，其余持仓保留），`--overwrite` 清空后覆盖；
+  写盘走 `tracker.storage.edit_portfolio` 锁内读-改-写 + 原子替换，不自动生成 `.bak`。
+- 无有效行（采集为空/文件空）时即使 `--overwrite` 也不会清空 `portfolio.json`。
+
+### 代码映射（`code_to_yahoo`）
+
+- 只接受 6 位数字代码；兼容 `SH`/`SZ`/`BJ` 市场前缀（如 `SH600519`）和数值读入残留的 `1.0`。
+  不接受带 Yahoo 后缀的完整代码（券商导出为裸代码）。
+- 前缀 → 后缀：`4` / `8` / `920` → `.BJ`；`5` / `6` / `9` 以及沪市可转债
+  `110` / `111` / `113` / `118` → `.SS`；其余（深市 `0/2/3` 与深市可转债 `12x`）→ `.SZ`。
+  原型遗漏的沪市可转债前缀在落地时补上，避免 `110092` 错落 `.SZ`。
+- Excel 数值单元格会丢前导零：1～4 位纯数字自动 `zfill(6)` 补全（如 `1` → `000001`，
+  `1.0` → `000001`）；5 位数字不是 A股丢零形态，继续拒绝；非 6 位/非数字行记入 `skipped`。
+
+### 列名与数值清洗
+
+- 列名候选键匹配：代码（证券代码/股票代码/代码/...）、名称、数量（优先总持仓/持仓数量/股票余额等，
+  `可用余额/股份可用` 仅最后兜底，避免 T+1 当日买入或冻结时整只持仓被丢掉）、成本
+  （成本价/参考成本价/买入均价/摊薄成本价/保本价/...）。
+- 列名容错：去空格/忽略大小写，并剥掉单位/括号后缀（`成本价(元)`→`成本价`、`持仓数量/股`→`持仓数量`），
+  最后做候选键子串包含匹配（短键 <2 字符不参与，避免误命中）。
+- 数值清洗：千分位/全角逗号、空格、货币符号（`¥/$/€/£`）、`%`、会计括号负数 `(1,000)`、
+  前置 `+/-` 符号；解析结果校验为有限数值（拒绝 `NaN`/`inf`），数量列解析失败整行跳过并提示，
+  成本列解析失败按缺失处理并记入 `skipped`（不静默丢成本）。
+- 业务口径：数量为 0 的行跳过；成本列缺失时不写 `avg_cost`；`avg_cost=0` 是合法成本
+  （送股/配股后），不能当缺失丢掉。
+
+### 文件与依赖
+
+- CSV：依次尝试 `utf-8-sig` → `utf-8` → `gbk` → `gb18030`，统一 `dtype=str` 保留前导零。
+- Excel（`.xlsx`/`.xls`）：`pandas.read_excel`，`.xlsx` 需要安装 `openpyxl`（`.xls` 视
+  pandas 引擎可能还需 `xlrd`）；缺失时返回可读提示
+  `读取 Excel 需要 openpyxl, 请: pip install openpyxl`。
+- 错误处理：文件不存在、目录路径、无权限、空文件、缺少代码列/数量列都会转成可读的
+  `skipped`/错误消息，不裸抛 traceback，也不静默清空持仓。
+- 安全提醒（沿用第六节）：券商导出文件可能含股东代码、成本等敏感信息，用完即删或放入
+  gitignore 目录，不要提交到版本库。
+
+### 测试覆盖
+
+- `tests/test_ashare_sync.py` 覆盖：代码映射（含沪市可转债、北交所、前缀）、前导零保留、
+  Excel 丢零补全（含 `1.0`、5 位拒绝）、零成本合法、缺成本列、数量 0 跳过、GBK CSV、
+  缺列/缺文件报错、`总持仓` 优先于 `可用余额`、不生成 `.bak` 等。

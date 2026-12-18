@@ -165,6 +165,14 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
 与行情缓存分离: `cache clear` 不会清掉净值历史。首次使用 `tracker init` 把包内模板 `tracker/templates/*.example.json`
 复制成数据目录下的真实配置 (已存在则跳过, `--force` 覆盖)。
 
+常用环境变量: `TRACKER_CACHE_DB` (覆盖共享行情缓存 SQLite 路径, 须绝对路径; 默认 `var/quotes_cache.db`) ·
+`TRACKER_TIMEOUT_THREADS` (阻塞型调用超时线程上限, 默认 64) ·
+`TRACKER_SOLANA_RPC` (Solana 自定义 RPC 节点, 逗号分隔) ·
+`TRACKER_HEALTH_DISABLE=1` (关闭健康事件落盘) · `IBKR_CONFIG` / `IBKR_MODE` ·
+`LONGPORT_CONFIG` · `EODHD_CONFIG` / `TRACKER_EODHD_TOKEN` / `EODHD_API_TOKEN` ·
+`TRACKER_WALLET_HISTORY_CONFIG` / `TRACKER_EXPLORER_KEY` ·
+`TRACKER_WEBDAV_CONFIG` / `TRACKER_WEBDAV_PASSWORD`。
+
 - `portfolio.json`: `{"base_currency": "CNY", "holdings": [{"symbol", "type", "quantity", "avg_cost"}]}`
   `type` 为系统维护的内部域标记, 保存时自动按 `symbols.type_for_symbol()` 推导/覆写。
   `base_currency` 大小写不敏感, 读取/保存时归一为大写 (如 `usd`→`USD`); 非法/空值回退 `CNY`。
@@ -448,6 +456,12 @@ Windows `%APPDATA%\tracker`)。源码树里跑就是仓库根 (与旧版一致);
    `DataFileLocked` 可读错误而不是静默丢更新。
    钱包多来源台账: 手工在页面/`portfolio add` 改总数量后, 该条目 `source_quantities` 会作废
    (避免下次导入把旧分量加回), `import_source` 保留, 同来源后续导入仍按覆盖该来源处理。
+   券商文件导入 (`import file` / `ashare_sync`): 解析 CSV/Excel (CSV 自动尝试
+   utf-8-sig/utf-8/gbk/gb18030; Excel 需 openpyxl, 缺失给提示); 6 位代码含可转债
+   (4/8/920→.BJ, 5/6/9 及 110/111/113/118→.SS, 其余含深市 12x 转债→.SZ), 接受
+   SH/SZ/BJ 前缀; Excel 丢前导零 1~4 位自动补零 (5 位拒绝); 数量列优先总持仓
+   (可用余额仅兜底), 数量 0 跳过; 成本列可缺失, 0 合法; 列名会剥单位后缀模糊匹配;
+   解析失败的行记入 `skipped`。导入文件可能含敏感信息, 用完删除且勿提交版本库。
    Gateway 端口由 `ibkr.json` 的 `mode` 决定: paper=4002 / live=4001; 显式 `"port"` 优先; env `IBKR_MODE` 可临时覆盖。
    长桥行情: 各取数子命令加 `--longport` (如 `quote AAPL --longport`), 或 settings.json `"use_longport": true`。
 

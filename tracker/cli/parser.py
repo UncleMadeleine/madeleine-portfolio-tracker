@@ -1222,7 +1222,7 @@ def _add_init_parser(sub: argparse.ArgumentParser) -> None:
             "示例:\n"
             "  tracker init            # 生成缺失的 portfolio/watchlist/settings/ibkr/longport/eodhd/wallet_history/webdav.json\n"
             "  tracker init --force    # 用模板覆盖已存在的配置\n"
-            "数据目录: $TRACKER_HOME > 源码树仓库根 > 平台用户目录 (~/.tracker)\n"
+            "数据目录: $TRACKER_HOME > 源码树仓库根 > 平台用户目录 (Linux ~/.local/share/tracker 等)\n"
         ),
     )
     p_init.add_argument(

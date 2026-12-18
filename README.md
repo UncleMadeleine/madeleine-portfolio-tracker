@@ -12,7 +12,7 @@
 2. **Watchlist 管理** — 多列表归属 + 两级阈值提醒 (价格 / 市净率 PB / 总市值 mcap / TTM 股息率 四指标)
 3. **按代码或名称查询** — 模糊搜索代码/名称，一键查看 K 线与基本数据
 4. **双前端** — 人类用 Streamlit UI；Agent（hermes / openclaw 等）用统一 CLI，全部子命令支持 `--json`，解决手机上查看的问题
-5. **只读券商对接** — IBKR Gateway（TWS/IB Gateway）行情 + 持仓同步；长桥 (LongPort) 行情/持仓（OAuth 登录）；A股券商持仓文件导入；Hyperliquid 永续行情源（规划：HL/A股券商实时持仓对接）
+5. **只读券商对接** — IBKR Gateway（TWS/IB Gateway）行情 + 持仓同步；长桥 (LongPort) 行情/持仓（OAuth 登录）；A股券商持仓文件导入；Hyperliquid 永续行情源已接入（规划：Hyperliquid / A股券商实时持仓对接）
 6. **K 线对比与比值** — 多股同坐标系对比（归一化起点=100）；两标的收盘价比值画成一根 K 线（`kline A --ratio B` / 页面「比值K线」开关，跨币种可做历史汇率调整）
 
 ---
@@ -417,6 +417,8 @@ python -m tracker.cli wallet-nav solana H... --max-assets 20
   接口不稳定或需要 key：可在 `wallet_history.json` 配置 `explorer_key`
   （Etherscan V2，或环境变量 `TRACKER_EXPLORER_KEY`），或用 `explorers` /
   `blockscout_urls` 指向自建/其它兼容服务（`tracker init` 会生成模板）。
+  `wallet_history.json` 其它可选字段：`max_pages`（每个分页接口最多翻页数，默认 40）、
+  `max_transactions`（Solana 逐笔交易详情上限，默认 1200）、`timeout`（秒，默认 15）。
 - **限制**：质押/解冻中的 TRX 不计入；rebasing / fee-on-transfer 代币、浏览器索引
   缺失、以及 Solana 公共节点裁剪历史可能造成偏差；未识别或当前估值过低的代币会
   被忽略，但窗口内实际出现过转账的代币仍可能参与估值。资产数量超过 `--max-assets`
@@ -595,6 +597,9 @@ webdav.json              WebDAV 远端同步配置（URL / 凭据 / 冲突策略
                          TRACKER_WEBDAV_CONFIG 可指定其他路径; 密码可用
                          env TRACKER_WEBDAV_PASSWORD 注入）; 启用后
                          portfolio.json / watchlist.json 以远端为准、本地保留缓存
+nav_history.db           历史净值 SQLite（`nav --save` / `snapshot --save` / 组合页自动写入,
+                         独立于行情缓存库; `TRACKER_NAV_DB` 可覆盖; 已 gitignore;
+                         可由 `nav --backfill` 按当前持仓×历史收盘价近似回填）
 var/                    运行时生成产物（行情缓存 quotes_cache.db、kline/compare 图表 HTML、
                          longport_oauth_state.json 长桥登录状态、webdav_state.json
                          同步状态与 webdav-conflicts/ 冲突存档）, 位于数据目录下,
@@ -610,6 +615,22 @@ tests/                  单元测试（离线, mock）
 ```
 
 首次使用（pip 安装后）：`tracker init` 把上述模板复制到数据目录，再按需修改。
+
+**常用环境变量**（多数场景无需设置）：
+
+| 环境变量 | 作用 |
+|---|---|
+| `TRACKER_HOME` | 数据目录（须为绝对路径；优先于源码树仓库根 / 平台用户目录） |
+| `TRACKER_CACHE_DB` | 覆盖行情/汇率/基本面/日历共享 SQLite 缓存库路径（须为绝对路径；默认 `<数据目录>/var/quotes_cache.db`） |
+| `TRACKER_NAV_DB` | 覆盖历史净值库路径（默认 `<数据目录>/nav_history.db`） |
+| `TRACKER_SOLANA_RPC` | 前置自定义 Solana RPC 节点（逗号分隔），钱包查询/RPC 失败时按序尝试 |
+| `TRACKER_HEALTH_DISABLE` | 设为 `1` / `true` / `yes` 关闭健康事件落盘（只读数据目录时可用） |
+| `TRACKER_TIMEOUT_THREADS` | 阻塞型第三方调用超时线程上限（默认 64；一般无需调整） |
+| `IBKR_CONFIG` / `IBKR_MODE` | 指定 IBKR 配置文件路径 / 临时覆盖 Gateway 模式（paper/live） |
+| `LONGPORT_CONFIG` | 指定长桥配置文件路径 |
+| `EODHD_CONFIG` / `TRACKER_EODHD_TOKEN` / `EODHD_API_TOKEN` | 指定 EODHD 配置路径 / 注入 token（token 环境变量优先级高于文件） |
+| `TRACKER_WALLET_HISTORY_CONFIG` / `TRACKER_EXPLORER_KEY` | 指定钱包历史配置路径 / 注入 Etherscan V2 API Key |
+| `TRACKER_WEBDAV_CONFIG` / `TRACKER_WEBDAV_PASSWORD` | 指定 WebDAV 配置路径 / 注入 WebDAV 密码 |
 
 ---
 
@@ -682,7 +703,8 @@ tests/                  单元测试（离线, mock）
 ## 配置 IBKR 连接
 
 - `ibkr.json` 含连接参数、**交易所映射**（`exchanges`）与**跳过取数的交易所列表**（`skip_exchanges`，如 `["TSE", "VENTURE", "LSEIOB1", "IBIS"]`；命中的代码不交给 IBKR 取行情/K线/股息率，直接走后续数据源，避免账户未订阅对应行情包时每轮报 Error 10089/354）。Gateway 模式：`"mode": "paper"` 模拟盘（4002）/ `"live"` 实盘（4001），默认 paper；写 `"port"` 可显式指定任意端口（如 TWS 7496/7497）。环境变量 `IBKR_MODE=live` 可临时覆盖
-- `client_id` 是多进程分槽的**起始值**：warm、Streamlit、CLI 各自通过 `var/ibkr-client-<id>.lock` 独占一个槽位（默认 17、18、19…），不同进程可同时连接 Gateway；无需手工为每个进程改 `ibkr.json`
+- 其它连接字段：`host`（默认 `127.0.0.1`）、`connect_timeout`（秒，默认 `4`）、`market_data_type`（默认 `3` = 延迟行情；可选 `1` live / `2` frozen / `3` delayed / `4` delayed-frozen）、`client_id`（多进程分槽的**起始值**，默认 17）
+- `client_id` 槽位说明：warm、Streamlit、CLI 各自通过 `var/ibkr-client-<id>.lock` 独占一个槽位（默认 17、18、19…），不同进程可同时连接 Gateway；无需手工为每个进程改 `ibkr.json`。外部程序占用当前 id（Error 326）时会自动尝试下一个空闲槽位
 - 配置文件缺字段时自动继承模板/兜底值；所有下划线开头的字段（`_comment` / `_说明`）会被忽略
 - 不想在项目目录放配置文件时，可用环境变量指向其他路径：
 
@@ -759,6 +781,7 @@ python -m tracker.cli watchlist import-longport --overwrite  # 覆盖现有自�
   `WFC.PR.L.US`；德英加澳日韩/北交所不支持（前置自动跳过，回落默认源）
 - UI 登录引导在「导入」页长桥标签（授权在独立子进程运行，状态经 `var/longport_oauth_state.json`）；
   授权子进程独占 `callback_port`（默认 60355），同一端口只能跑一个登录流程
+- 可选字段：`callback_port`（OAuth 回调端口，默认 60355）、`language`（默认 `zh-CN`）；所在网络无法解析 `*.longport.cn` 时，可在 `longport.json` 显式填写 `http_url` / `quote_ws_url` / `trade_ws_url` 指向国际端点（如 `https://openapi.longportapp.com`，模板内有注释）
 
 ### EODHD (BYOK) 付费源
 
@@ -784,6 +807,7 @@ python -m tracker.cli kline AAPL --months 12
 |---|---|---|
 | `enabled` | `true` | 总开关；token 为空时仍视为不可用（`tracker eodhd status` 会说明原因） |
 | `token` | `""` | API token；env `TRACKER_EODHD_TOKEN` / `EODHD_API_TOKEN` 覆盖 |
+| `base_url` | `https://eodhd.com/api` | EODHD API 根地址（一般无需修改；可指向代理/镜像） |
 | `priority` | `primary` | 历史K线角色：`primary`=在 yfinance 之前（IBKR/长桥之后）/ `fallback`=最后兜底 |
 | `quotes` | `fallback` | 实时行情：`off` / `fallback`（默认源失败才用）/ `primary`（EODHD 优先；走 `s=` 批量，每批 15 个代码，批量失败的再回落默认源） |
 | `fundamentals` | `fallback` | PB（每股净资产）/市值：`off` / `fallback`（先 yfinance，只补缺失字段）/ `primary`（先用 EODHD `Highlights.BookValue` / `MarketCapitalization`，缺失再补 yfinance） |
@@ -871,8 +895,12 @@ python -m tracker.cli import file 持仓.xlsx            # 追加导入
 python -m tracker.cli import file 持仓.csv --overwrite --json
 ```
 
-- 列名模糊匹配（代码/数量/成本列，各家券商叫法不同也能识别）；CSV 自动尝试 utf-8/gbk/gb18030 编码
-- 仅识别 6 位 A股代码，非 A股行跳过并提示
+- 列名模糊匹配（代码/数量/成本列，各家券商叫法不同也能识别；兼容 `成本价(元)`、`持仓数量/股` 等带单位后缀的列名，并按候选键顺序取第一个命中）
+- 代码映射：仅识别 6 位数字代码（也接受 `SH600519` / `SZ000001` / `BJ830799` 这类市场前缀写法；不接受带 Yahoo 后缀的完整代码，券商导出为裸代码）。Excel 数值单元格丢失前导零时 1–4 位自动补零（5 位拒绝）。`4/8/920` 开头 → `.BJ`；`5/6/9` 及沪市可转债 `110/111/113/118` 开头 → `.SS`（科创 688 属 `.SS`）；其余（深市 `0/2/3` 与深市可转债 `12x`）→ `.SZ`；非 6 位代码行跳过并提示
+- 数量列优先取「持仓数量/总持仓」等总头寸列，`可用余额/股份可用` 仅最后兜底（避免 T+1 当日买入或冻结时整只持仓被丢掉）；数量为 0 的跳过；成本列缺失时省略 `avg_cost`，`avg_cost=0` 视为合法成本（送股/配股后）
+- 数值清洗容忍千分位逗号、全角逗号/空格、货币符号、百分号、括号负数（`(1,000)`）与正负号前缀；数量/成本列有值但无法解析时显式记入 `skipped`（不静默丢弃）
+- CSV 自动尝试 `utf-8-sig` / `utf-8` / `gbk` / `gb18030` 编码；Excel（`.xlsx`/`.xls`）通过 `pandas.read_excel` 读取，需安装 `openpyxl`（`.xls` 视 pandas 引擎可能另需 `xlrd`；缺失时给出安装提示，不静默失败）；空文件或缺少代码列/数量列时返回原因
+- 写盘走统一导入管线（默认追加合并，`--overwrite` 覆盖，原子写 + 文件锁，不生成 `.bak`）；导入的持仓文件可能含敏感信息，用完建议删除且不要提交到版本库
 - 兼容入口：`python -m tracker.ashare_sync 持仓.csv`（默认追加合并，加 `--overwrite` 覆盖）
 - 页面端：「导入」页 → 「券商文件」tab 上传 CSV/Excel 预览后导入
 
@@ -1093,17 +1121,57 @@ only control whether they are enabled, not their position.
 
 IBKR/LongPort disconnects silently fall back to the next source; the page continues running without interruption.
 
+### Configuration & Environment
+
+Config files live in the data dir and are generated by `tracker init` from packaged
+templates (`tracker/templates/*.example.json`); see the detailed Chinese sections above
+for every field. Overview:
+
+- `portfolio.json` / `watchlist.json` / `settings.json` — holdings / watchlist / display & source-order settings
+- `ibkr.json` — IB Gateway: `host` (default `127.0.0.1`), `mode` (`paper`=4002 / `live`=4001),
+  optional explicit `port` (e.g. TWS 7496/7497), `client_id` (starting slot for cross-process
+  clientId allocation, default 17), `market_data_type` (1 live / 2 frozen / 3 delayed /
+  4 delayed-frozen, default 3), `connect_timeout`, `exchanges` (per-market exchange mapping),
+  `skip_exchanges` (list of exchange codes to skip, e.g. `["TSE","VENTURE","LSEIOB1","IBIS"]`;
+  matching symbols bypass IBKR and go straight to the next source to avoid unsubscribed-data errors)
+- `longport.json` — LongPort (`longbridge` SDK preferred, legacy `longport` fallback; OAuth token
+  cached under `~/.longbridge/openapi/tokens/<client_id>` or `~/.longport/...`; optional endpoint
+  overrides `http_url` / `quote_ws_url` / `trade_ws_url`, `callback_port` default 60355)
+- `eodhd.json` — EODHD BYOK (`enabled`, `token`, `base_url`, `priority`, `quotes`, `fundamentals`,
+  `adjustment`, `lse_pence`, `lse_gbp_symbols`, `currency_overrides`, `timeout`)
+- `webdav.json` — WebDAV sync (`enabled=false` by default, `url`, `username`/`password` or
+  `password_env=TRACKER_WEBDAV_PASSWORD`, `poll_interval`, `conflict`, `strict`, `files`)
+- `wallet_history.json` — on-chain explorer settings (`explorer_key` or `TRACKER_EXPLORER_KEY`,
+  `explorers`, `blockscout_urls`, `max_pages`, `max_transactions`, `timeout`)
+
+Common environment variables: `TRACKER_HOME` (data dir, absolute path), `TRACKER_CACHE_DB`
+(override shared quote/FX cache SQLite path, absolute path), `TRACKER_NAV_DB` (override
+`nav_history.db` path), `TRACKER_SOLANA_RPC` (comma-separated custom Solana RPC endpoints),
+`TRACKER_HEALTH_DISABLE=1` (disable health-event recording), `TRACKER_TIMEOUT_THREADS`
+(timeout worker-thread cap, default 64), plus per-config overrides `IBKR_CONFIG` / `IBKR_MODE`,
+`LONGPORT_CONFIG`, `EODHD_CONFIG` / `TRACKER_EODHD_TOKEN` / `EODHD_API_TOKEN`,
+`TRACKER_WALLET_HISTORY_CONFIG` / `TRACKER_EXPLORER_KEY`,
+`TRACKER_WEBDAV_CONFIG` / `TRACKER_WEBDAV_PASSWORD`.
+
+**Read-only boundary**: IBKR integration is read-only (quotes / K-lines / FX / positions only).
+Before changing IBKR code, read [`docs/ibkr-readonly-api.md`](docs/ibkr-readonly-api.md):
+TWS/Gateway read-only mode blocks order queries as well as writes; never add write APIs.
+`docs/ashare-broker-import-research.md` documents the research and current implementation notes
+for A-share broker CSV/Excel import.
+
 ### Project Structure
 
 ```
-tracker/ui/        Streamlit dashboard (app.py + cli_main() console entry + kline/index/fundamentals/calendar/wallet/import/settings pages + longport login + settings)
-tracker/           Core package: paths.py (data-dir resolution), cli/ subcommands (incl. init, warm),
-                   providers/, symbols, symbol_migrations, storage, prices, fx, search,
-                   cache, charting, analytics, watchlist, services/ (incl. warm.py),
-                   importer, ibkr, longport, longport_oauth, eodhd, ibkr_sync, ashare_sync,
-                   wallet, wallet_history, wallet_nav
+tracker/ui/        Streamlit dashboard (app.py + cli_main() console entry + portfolio/kline/index/fundamentals/calendar/wallet/import/health/settings pages + longport login + settings)
+tracker/services/  Use-case layer (refresh coordinator, threshold rules, watchlist view, snapshot, warm cache service)
+tracker/           Core package: paths.py (data-dir resolution), cli/ subcommands (incl. init, warm, doctor, webdav),
+                   providers/ (global / cn / crypto / index), symbols, symbol_migrations, storage, prices, fx, search,
+                   cache, charting (+ charting_png), analytics, watchlist, importer, ibkr, ibkr_client_ids,
+                   longport, longport_oauth, eodhd, ibkr_sync, ashare_sync, wallet, wallet_history, wallet_nav
 tracker/templates/ Packaged config templates + streamlit theme (shipped in the wheel; `tracker init` copies them into the data dir)
 tracker/assets/    Vendored lightweight-charts standalone JS (offline, no extra dependency)
+docs/              Research notes (A-share broker import; IBKR read-only API — read before touching IBKR)
+skills/            Agent skill handbook shipped with the repo (portfolio-tracker/SKILL.md)
 pyproject.toml     Packaging metadata (dependency extras, console scripts, package-data)
 Dockerfile         Container image for the UI (data in the /data volume; docker-compose.yml included)
 portfolio.json     Holdings config (editable via page; lives in the data dir)
@@ -1112,7 +1180,10 @@ settings.json      Display & data-source settings (lives in the data dir)
 ibkr.json          IBKR config (gitignored; template in tracker/templates/)
 longport.json      LongPort config (gitignored; template in tracker/templates/)
 eodhd.json         EODHD BYOK config (gitignored; template in tracker/templates/; token can also come from TRACKER_EODHD_TOKEN)
-tests/             Unit tests (offline, mocked)
+webdav.json        Optional WebDAV sync config (gitignored; disabled by default)
+wallet_history.json Optional on-chain explorer config (gitignored; template in tracker/templates/)
+nav_history.db     Historical NAV SQLite DB (independent from the quote cache; TRACKER_NAV_DB overrides)
+tests/             Unit tests (offline, mocked; `@pytest.mark.network` live contract tests excluded by default)
 ```
 
 ### License

@@ -18,6 +18,35 @@ from .. import prices
 from ..providers.base import Quote
 from ..storage import dedupe_watch_entries, parse_lists, normalize_watch_entry
 from ..symbols import parse
+
+# 自选视图的固定列顺序: pandas 从逐行 dict 并集推列, 不同市场/范围里
+# 首个出现的 metric/threshold 组合不同 (pb/mcap/股息率) 或带不带 dist 列,
+# 会让同一张表切换「自选范围」后表头顺序漂移. 构造完统一按此顺序重排.
+_WATCHLIST_COLUMN_ORDER = (
+    "symbol",
+    "name",
+    "market",
+    "currency",
+    "metric",
+    "price",
+    "change_pct",
+    "source",
+    "upper_1",
+    "upper_2",
+    "lower_1",
+    "lower_2",
+    "status",
+    "note",
+    "dist_upper_1_pct",
+    "dist_upper_2_pct",
+    "dist_lower_1_pct",
+    "dist_lower_2_pct",
+    "dividend_yield_ttm_pct",
+    "book_value",
+    "base_value",
+    "market_cap",
+    "triggered",
+)
 from ..rules import (
     METRIC_DIVIDEND_YIELD,
     METRIC_MCAP,
@@ -351,6 +380,9 @@ def build_watchlist_view(
         df = df.sort_values(
             ["triggered", "symbol"], ascending=[False, True]
         ).reset_index(drop=True)
+        ordered = [c for c in _WATCHLIST_COLUMN_ORDER if c in df.columns]
+        ordered += [c for c in df.columns if c not in ordered]
+        df = df[ordered]
     return df, issues
 
 

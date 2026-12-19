@@ -126,6 +126,36 @@ def test_boundary_equality_inclusive():
     assert view4.iloc[0]["status"] == STATUS_LOWER_2
 
 
+def test_columns_stable_across_scopes_with_different_metrics():
+    """不同范围内首行 metric/阈值列不同, 表头列顺序也必须一致."""
+    entries = [
+        {"symbol": "AAA", "metric": "price", "upper_1": 100.0, "lower_2": 50.0},
+        {"symbol": "BBB", "metric": "pb", "lower_1": 80.0},
+        {"symbol": "CCC", "metric": "mcap", "upper_2": 120.0},
+    ]
+    quotes = {
+        "AAA": q("AAA", 90.0),
+        "BBB": Quote(
+            symbol="BBB", name="BBB", price=100.0, prev_close=99.0,
+            change_pct=1.0, currency="USD", book_value=20.0,
+        ),
+        "CCC": Quote(
+            symbol="CCC", name="CCC", price=90.0, prev_close=89.0,
+            change_pct=1.0, currency="USD", market_cap=2e11,
+        ),
+    }
+    views = [
+        build_watchlist_view([e], quotes)[0]
+        for e in entries
+    ]
+    full, _ = build_watchlist_view(entries, quotes)
+    views.append(full)
+    base = list(full.columns)
+    for v in views:
+        # 子范围缺的列可以没有, 但已有列必须保持全表的相对顺序
+        assert list(v.columns) == [c for c in base if c in v.columns]
+
+
 def test_no_thresholds():
     view, issues = build_watchlist_view(
         [{"symbol": "BRK-B"}], {"BRK-B": q("BRK-B", 300.0)}

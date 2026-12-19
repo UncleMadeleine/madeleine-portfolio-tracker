@@ -947,6 +947,79 @@ def test_get_index_history_routes_through_index_provider(monkeypatch):
     assert list(df.columns) == ["date", "open", "high", "low", "close", "volume"]
 
 
+def test_index_history_one_canonical_cache_shared_across_months(monkeypatch):
+    """12/24/60 月共用一份磁盘缓存本地切片; 仅超窗请求才扩窗重取."""
+    from datetime import date, timedelta
+
+    from tracker import cache as cache_mod
+
+    ohlc_store = {}
+    meta_store = {}
+    get_ttls = []
+
+    def fake_get_ohlc(key, months, ttl=None):
+        get_ttls.append(ttl)
+        return ohlc_store.get((key, months))
+
+    def fake_set_ohlc(key, months, df):
+        ohlc_store[(key, months)] = df.copy()
+
+    def fake_get_json(key, ttl):
+        return meta_store.get(key)
+
+    def fake_set_json(key, value):
+        meta_store[key] = value
+
+    monkeypatch.setattr(prices.cache_mod, "get_ohlc_cached", fake_get_ohlc)
+    monkeypatch.setattr(prices.cache_mod, "set_ohlc_cached", fake_set_ohlc)
+    monkeypatch.setattr(prices.cache_mod, "get_json_cached", fake_get_json)
+    monkeypatch.setattr(prices.cache_mod, "set_json_cached", fake_set_json)
+
+    today = date.today()
+    dates = pd.date_range(today - timedelta(days=3000), today, freq="B")
+    full = pd.DataFrame(
+        {
+            "date": dates,
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 0.0,
+        }
+    )
+    calls = []
+
+    def fake_get_history(symbol, months=12, start_date=None, end_date=None, **kw):
+        calls.append(months)
+        cutoff = pd.Timestamp(today - timedelta(days=months * 31))
+        return full[full["date"] >= cutoff].copy()
+
+    monkeypatch.setattr(prices, "get_history", fake_get_history)
+
+    d12 = prices.get_index_history("IX.DXY", months=12)
+    # 首次请求至少预取 60 个月并落到统一 slot 0
+    assert calls == [60]
+    assert len(ohlc_store) == 1
+    assert list(ohlc_store.keys())[0][1] == 0
+    assert d12["date"].min() >= pd.Timestamp(today - timedelta(days=12 * 31))
+
+    d24 = prices.get_index_history("IX.DXY", months=24)
+    d60 = prices.get_index_history("IX.DXY", months=60)
+    assert calls == [60]  # 不同月份范围都命中同一份缓存, 不再联网
+    assert len(d12) < len(d24) < len(d60)
+    assert len(d12) > 0
+    assert set(get_ttls) == {cache_mod.INDEX_OHLC_TTL}
+    assert cache_mod.INDEX_OHLC_TTL > cache_mod.OHLC_TTL
+
+    # 请求超过已缓存 60 个月窗口才扩窗重取, 之后小范围仍命中扩窗后的缓存
+    d90 = prices.get_index_history("IX.DXY", months=90)
+    assert calls == [60, 90]
+    assert len(d90) > len(d60)
+    assert meta_store[next(iter(meta_store))] == 90
+    prices.get_index_history("IX.DXY", months=12)
+    assert calls == [60, 90]
+
+
 # ---------- 绘图: 零成交量省略 ----------
 
 

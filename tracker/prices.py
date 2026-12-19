@@ -199,6 +199,24 @@ def get_ohlc(
     return df
 
 
+# 指数 K 线磁盘缓存统一存一份「最大已拉取窗口」(固定 slot, 不再按月份拆多行):
+# 12/24/60 个月等请求都读同一行、本地按日期切片; 首次至少预取 60 个月 (UI 最大
+# 范围), 后续只有请求超过已缓存窗口时才扩窗重取。
+_INDEX_CACHE_SLOT = 0
+_INDEX_CANONICAL_MONTHS = 60
+_INDEX_HORIZON_PREFIX = "index_horizon:"
+
+
+def _slice_index_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
+    """按「近 N 个月」(N*31 天, 与 get_history 口径一致) 本地切片."""
+    from datetime import date, timedelta
+
+    cutoff = pd.Timestamp(date.today() - timedelta(days=int(months) * 31))
+    dates = pd.to_datetime(df["date"])
+    out = df.loc[dates >= cutoff]
+    return out.sort_values("date").reset_index(drop=True)
+
+
 def get_index_history(
     symbol: str,
     months: int = 12,
@@ -213,6 +231,12 @@ def get_index_history(
     不得假设恒为日K。指数域不参与 IBKR 批量行情, 故无 use_ibkr /
     prefer_akshare 参数; 默认中国指数 akshare 优先, 其余 yfinance 主源,
     也可在设置页拖动排序 (source_order.index.history)。
+
+    磁盘缓存一份历史供所有 months 共用 (6h TTL): 非区间查询首次至少拉 60
+    个月, 12/24/60 个月请求都本地切片命中同一份缓存; 只有请求超过已缓存
+    窗口 (如 120 个月) 才扩窗重取并覆盖。这样避免同一指数按月份范围拆成
+    多份磁盘缓存/重复打源限流; 显式 start_date/end_date 区间查询仍绕过
+    缓存, 防止截断数据污染完整窗口。
     """
     from .charting import clean_ohlc
 
@@ -222,16 +246,40 @@ def get_index_history(
 
     key = index_ohlc_cache_key(symbol)
     is_range = start_date is not None or end_date is not None
+    want = max(1, int(months))
+    target = max(want, _INDEX_CANONICAL_MONTHS)
+    meta_key = f"{_INDEX_HORIZON_PREFIX}{key}"
+    horizon = 0
     if not refresh and not is_range:
-        cached = cache_mod.get_ohlc_cached(key, months)
+        cached = cache_mod.get_ohlc_cached(
+            key, _INDEX_CACHE_SLOT, ttl=cache_mod.INDEX_OHLC_TTL
+        )
         if cached is not None:
-            return cached
+            raw_horizon = cache_mod.get_json_cached(
+                meta_key, ttl=cache_mod.INDEX_OHLC_TTL
+            )
+            try:
+                horizon = int(raw_horizon)
+            except (TypeError, ValueError):
+                horizon = 0
+            if horizon >= want and not cached.empty:
+                return _slice_index_months(cached, want)
+        if horizon >= target:
+            target = horizon
+    fetch_months = want if is_range else target
     df = clean_ohlc(
-        get_history(symbol, months=months, start_date=start_date, end_date=end_date),
+        get_history(
+            symbol,
+            months=fetch_months,
+            start_date=start_date,
+            end_date=end_date,
+        ),
         # FRED 利率/利差 (10Y-2Y 倒挂、信用利差) 与现成 ERP 可为 0 或负;
         # 股票/指数点位仍走默认的非正价格清洗。
         allow_nonpositive=index_allows_nonpositive(p.yahoo[3:]),
     )
-    if not df.empty and not is_range:
-        cache_mod.set_ohlc_cached(key, months, df)
-    return df
+    if is_range or df.empty:
+        return df
+    cache_mod.set_ohlc_cached(key, _INDEX_CACHE_SLOT, df)
+    cache_mod.set_json_cached(meta_key, target)
+    return _slice_index_months(df, want)

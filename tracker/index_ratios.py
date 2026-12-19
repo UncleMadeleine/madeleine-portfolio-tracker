@@ -21,6 +21,7 @@ import pandas as pd
 
 from . import charting
 from .symbols import INDEX_CATALOG, index_label
+from .util import lookup_key
 
 
 @dataclass(frozen=True)
@@ -76,12 +77,12 @@ PRESET_BY_INDEX: dict[str, RatioPreset] = {
 
 def preset_for_label(label: str) -> RatioPreset | None:
     """下拉框展示名 → 预设; 「无」/未知标签返回 None."""
-    return PRESET_BY_LABEL.get(str(label or "").strip())
+    return lookup_key(PRESET_BY_LABEL, label)
 
 
 def preset_for_index(symbol: str) -> RatioPreset | None:
     """派生比率指数代码 (IX.GOLDSILVER / IX.GOLDOIL) → 预设; 普通指数返回 None."""
-    return PRESET_BY_INDEX.get(str(symbol or "").strip().upper())
+    return lookup_key(PRESET_BY_INDEX, symbol, upper=True)
 
 
 def _validate_presets() -> None:
@@ -128,8 +129,3 @@ def build_ratio_curve(
         preset.denominator,
         period=period,
     )
-
-
-def ratio_option_labels() -> list[str]:
-    """下拉框选项: 「无」+ 全部预设展示名."""
-    return ["无"] + [p.label for p in RATIO_PRESETS]

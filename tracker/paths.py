@@ -50,18 +50,23 @@ def _looks_like_repo(root: Path) -> bool:
     return any((root / m).exists() for m in _REPO_MARKERS)
 
 
-def _abs_env(name: str) -> Path | None:
-    """读取环境变量并展开 ~; 相对路径按 XDG 规范忽略 (返回 None)。
+def abs_env_path(name: str, default: Path | None = None) -> Path | None:
+    """读取环境变量并展开 ~; 相对路径按 XDG 规范忽略 (返回 default)。
 
     否则 TRACKER_HOME=data / XDG_DATA_HOME=~/x 这类值会把数据目录变成相对
     CWD 的目录 —— 换个工作目录数据就「消失」, 且 ~ 不展开直接建出名字带
-    波浪号的目录。
+    波浪号的目录。缓存库/净值库路径覆盖也走这份口径。
     """
-    v = os.environ.get(name)
-    if not v:
-        return None
-    p = Path(v).expanduser()
-    return p if p.is_absolute() else None
+    raw = os.environ.get(name)
+    if raw:
+        p = Path(raw).expanduser()
+        if p.is_absolute():
+            return p
+    return default
+
+
+def _abs_env(name: str) -> Path | None:
+    return abs_env_path(name)
 
 
 def _platform_data_dir() -> Path:

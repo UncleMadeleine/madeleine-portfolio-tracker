@@ -443,8 +443,10 @@ def _quote_from_row(p: ParsedSymbol, data: dict, cfg: dict) -> Quote | None:
     )
 
 
-def quote(symbol: str | ParsedSymbol, path: str | Path | None = None):
-    """EODHD 实时 (15-20 分钟延迟) 行情 → tracker.providers.base.Quote."""
+def _resolve_eodhd(
+    symbol: str | ParsedSymbol, path: str | Path | None = None
+) -> tuple[ParsedSymbol, dict, str]:
+    """代码解析 + 配置可用性 + 交易所映射, 三个公开入口共用同一口径."""
     p = symbol if isinstance(symbol, ParsedSymbol) else _parse_symbol(symbol)
     cfg = load_config(path)
     if not available(cfg):
@@ -452,6 +454,12 @@ def quote(symbol: str | ParsedSymbol, path: str | Path | None = None):
     ticker = yahoo_to_eodhd(p.yahoo)
     if not ticker:
         raise RuntimeError(f"{p.yahoo}: EODHD 不支持该交易所")
+    return p, cfg, ticker
+
+
+def quote(symbol: str | ParsedSymbol, path: str | Path | None = None):
+    """EODHD 实时 (15-20 分钟延迟) 行情 → tracker.providers.base.Quote."""
+    p, cfg, ticker = _resolve_eodhd(symbol, path)
     data = _http_json(f"real-time/{ticker}", {"fmt": "json"}, cfg)
     if isinstance(data, list):
         data = data[0] if data else {}
@@ -536,13 +544,7 @@ def history(
     path: str | Path | None = None,
 ) -> pd.DataFrame:
     """EODHD 日线 → DataFrame(date/open/high/low/close/volume, 升序)."""
-    p = symbol if isinstance(symbol, ParsedSymbol) else _parse_symbol(symbol)
-    cfg = load_config(path)
-    if not available(cfg):
-        raise RuntimeError(f"EODHD 不可用: {unavailable_reason(cfg)}")
-    ticker = yahoo_to_eodhd(p.yahoo)
-    if not ticker:
-        raise RuntimeError(f"{p.yahoo}: EODHD 不支持该交易所")
+    p, cfg, ticker = _resolve_eodhd(symbol, path)
     params = {"fmt": "json", "from": start_date, "period": "d", "order": "a"}
     if end_date:
         params["to"] = end_date
@@ -615,13 +617,7 @@ def fundamentals(symbol: str | ParsedSymbol, path: str | Path | None = None) -> 
     ``dividend_yield_ttm`` 只取 Highlights.DividendYield (滚动/已派息口径);
     ``dividend_yield`` 在缺失时才回退 SplitsDividends.ForwardAnnualDividendYield。
     """
-    p = symbol if isinstance(symbol, ParsedSymbol) else _parse_symbol(symbol)
-    cfg = load_config(path)
-    if not available(cfg):
-        raise RuntimeError(f"EODHD 不可用: {unavailable_reason(cfg)}")
-    ticker = yahoo_to_eodhd(p.yahoo)
-    if not ticker:
-        raise RuntimeError(f"{p.yahoo}: EODHD 不支持该交易所")
+    p, cfg, ticker = _resolve_eodhd(symbol, path)
     data = _http_json(
         f"v1.1/fundamentals/{ticker}",
         {

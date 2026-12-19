@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime
 
 import pandas as pd
 
@@ -18,6 +17,7 @@ from .. import filings, valuation
 from ..util import format_pct as _fmt_pct
 from ..util import format_price as _fmt_price
 from ..util import format_ratio as _fmt_ratio
+from ..util import format_ts as _fmt_ts
 from ._common import _finish_with_error, _print_json, _records
 
 _METRICS = {
@@ -37,12 +37,6 @@ def _fmt_cap(value: float | None) -> str:
     if abs(v) >= 1e4:
         return f"{v / 1e4:,.2f}万"
     return f"{v:,.2f}"
-
-
-def _fmt_ts(value: float) -> str:
-    if not value:
-        return "—"
-    return datetime.fromtimestamp(float(value)).strftime("%Y-%m-%d %H:%M")
 
 
 def _snapshot_dict(snap: valuation.ValuationSnapshot) -> dict:

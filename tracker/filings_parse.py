@@ -31,22 +31,27 @@ def _clean_text(value: object) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _iso_date(value: object) -> str:
-    """任意常见日期字符串 → YYYY-MM-DD; 无法识别返回空串."""
-    m = re.search(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", str(value or ""))
+def _date_by_pattern(value: object, pattern: str, order: str = "ymd") -> str:
+    """正则捕获 (年/月/日) → YYYY-MM-DD; 无法识别返回空串.
+
+    order='dmy' 用于港交所/ASX 的 DD/MM/YYYY, 默认 'ymd' 用于 ISO/DART。
+    """
+    m = re.search(pattern, str(value or ""))
     if not m:
         return ""
-    y, mo, d = m.groups()
+    parts = m.groups()
+    d, mo, y = parts if order == "dmy" else (parts[2], parts[1], parts[0])
     return f"{y}-{int(mo):02d}-{int(d):02d}"
+
+
+def _iso_date(value: object) -> str:
+    """任意常见日期字符串 → YYYY-MM-DD; 无法识别返回空串."""
+    return _date_by_pattern(value, r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})")
 
 
 def _hk_date(value: object) -> str:
     """港交所 DD/MM/YYYY HH:MM → YYYY-MM-DD."""
-    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", str(value or ""))
-    if not m:
-        return ""
-    d, mo, y = m.groups()
-    return f"{y}-{int(mo):02d}-{int(d):02d}"
+    return _date_by_pattern(value, r"(\d{1,2})/(\d{1,2})/(\d{4})", order="dmy")
 
 
 def _finalize(

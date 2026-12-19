@@ -24,6 +24,7 @@ from ..symbols import (
     is_pence,
     valuation_currency,
 )
+from ..util import finite_float as _finite_or_none
 from ..util import with_timeout
 from .base import Quote
 
@@ -64,15 +65,6 @@ def _quote_from_dump(p: ParsedSymbol, d: dict) -> Quote | None:
 
     # 与价格字段同一守卫: 停牌/坏响应里的 NaN 会 float() 成 nan 而非 None,
     # 直接漏进 Quote 变成 "+NaN%" 行情 (其余数据源均有 pd.notna/有限性过滤)。
-    def _finite_or_none(v: object) -> float | None:
-        if v is None:
-            return None
-        try:
-            f = float(v)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return None
-        return f if math.isfinite(f) else None
-
     prev = _finite_or_none(prev)
     chg = _finite_or_none(chg)
     # yfinance 对 LSE 返回的价为便士且 currency=GBp; 若字段缺失, GB 市场按便士处理

@@ -11,8 +11,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import pandas as pd
 import streamlit as st
 
@@ -24,6 +22,7 @@ from tracker import ah_premium, charting, filings, valuation
 from tracker.util import format_pct as _fmt_pct
 from tracker.util import format_price as _fmt_price
 from tracker.util import format_ratio as _fmt_ratio
+from tracker.util import format_ts as _fmt_snapshot_time
 
 # 与 K线页共用组件实现, 但用独立注册名: 同一 Streamlit 进程内不同组件实例
 # 各自持有 DOM/视口状态, 避免与 K线页的图表互相影响。
@@ -106,12 +105,6 @@ def clear_valuation_caches() -> None:
     cached_ah_premium.clear()
     valuation.clear_cache()
     filings.clear_cache()
-
-
-def _fmt_snapshot_time(ts: float) -> str:
-    if not ts:
-        return "—"
-    return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M")
 
 
 def _normalize_valuation_input(raw: str) -> str:

@@ -20,14 +20,7 @@ import os
 import threading
 from pathlib import Path
 
-try:  # pragma: no cover - Windows
-    import fcntl as _fcntl
-except ImportError:
-    _fcntl = None
-try:  # pragma: no cover - Unix/macOS
-    import msvcrt as _msvcrt
-except ImportError:
-    _msvcrt = None
+from .filelock import ensure_lockable_byte, try_lock, unlock, write_lock_info
 
 #: 从配置 client_id 起向后尝试的槽位数。Gateway 合法范围是 0-999;
 #: 这里只用 1-999 (0 常被 TWS 自身占用)。
@@ -64,42 +57,13 @@ def _candidates(base: int) -> list[int]:
     return out
 
 
-def _lock_file_nonblocking(f) -> None:
-    if _fcntl is not None:
-        _fcntl.flock(f.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        return
-    if _msvcrt is not None:  # pragma: no cover - Windows
-        f.seek(0)
-        _msvcrt.locking(f.fileno(), _msvcrt.LK_NBLCK, 1)
-
-
-def _unlock_file(f) -> None:
-    try:
-        if _fcntl is not None:
-            _fcntl.flock(f.fileno(), _fcntl.LOCK_UN)
-        elif _msvcrt is not None:  # pragma: no cover - Windows
-            _msvcrt.locking(f.fileno(), _msvcrt.LK_UNLCK, 1)
-    except OSError:
-        pass
-
-
-def _ensure_lockable_byte(f) -> None:
-    """Windows 字节锁要求文件至少 1 字节; Unix 不需要."""
-    if _msvcrt is None or _fcntl is not None:  # pragma: no cover - Windows
-        return
-    f.seek(0, os.SEEK_END)
-    if f.tell() == 0:
-        f.write(" ")
-        f.flush()
-
-
 def _release_locked() -> None:
     global _held_id, _held_file
     f, _held_file = _held_file, None
     _held_id = None
     if f is None:
         return
-    _unlock_file(f)
+    unlock(f)
     try:
         f.close()
     except OSError:
@@ -130,21 +94,13 @@ def acquire(base: int = 17, *, exclude=()) -> int:
             except OSError:
                 continue
             try:
-                _ensure_lockable_byte(f)
-                _lock_file_nonblocking(f)
+                ensure_lockable_byte(f)
+                try_lock(f)
             except OSError:
                 f.close()
                 continue
             # 写入 PID 仅用于排障; 锁本身随 fd 生命周期释放。
-            try:
-                if _fcntl is not None:
-                    f.seek(0)
-                    f.truncate()
-                f.seek(0)
-                f.write(f"{os.getpid()}\n")
-                f.flush()
-            except OSError:
-                pass
+            write_lock_info(f, f"{os.getpid()}\n")
             _held_id = cid
             _held_file = f
             return cid

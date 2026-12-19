@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .symbols import INDEX_CATALOG
+from .util import lookup_key
 
 
 @dataclass(frozen=True)
@@ -60,12 +61,12 @@ PRESET_BY_LABEL: dict[str, ErpPreset] = {p.label: p for p in ERP_PRESETS}
 
 def preset_for_label(label: str) -> ErpPreset | None:
     """下拉框展示名 → 预设; 「无」/其它叠加标签返回 None."""
-    return PRESET_BY_LABEL.get(str(label or "").strip())
+    return lookup_key(PRESET_BY_LABEL, label)
 
 
 def preset_for_index(symbol: str) -> ErpPreset | None:
     """指数代码 (IX.CSI300_ERP 等) → 预设; 其它指数返回 None."""
-    return PRESET_BY_SYMBOL.get(str(symbol or "").strip().upper())
+    return lookup_key(PRESET_BY_SYMBOL, symbol, upper=True)
 
 
 def overlay_labels() -> list[str]:

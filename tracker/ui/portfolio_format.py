@@ -50,18 +50,6 @@ def _holdings_unchanged(rows, saved_rows) -> bool:
     return _editor_holdings_signature(rows) == _editor_holdings_signature(saved_rows)
 
 
-def _status_md_tag(status: object, up_tag: str, down_tag: str) -> str:
-    """阈值状态 → Streamlit 颜色标签 (上限用涨色, 下限用跌色)."""
-    s = str(status or "")
-    if s.startswith(("🟠", "🔴")):
-        return up_tag
-    if s.startswith("🟢"):
-        return down_tag
-    if s.startswith("🟡"):
-        return "orange"
-    return up_tag
-
-
 def _local_quote_errors(fetch_symbols) -> dict[str, str]:
     """纯本地计算的低级错误 (代码无法识别), 不依赖刷新结果.
 

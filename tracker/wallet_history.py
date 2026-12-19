@@ -50,6 +50,7 @@ from .chains import CHAIN_CONFIG as _CHAIN_CONFIG
 from .chains import EVM_CHAIN_ID as _EVM_CHAIN_ID
 from .http import HTTPError, request_json, scrub
 from .paths import TEMPLATES_DIR, data_home
+from .util import dict_field_str as _dict_field_str
 from .util import finite_float as _to_float
 
 CONFIG_NAME = "wallet_history.json"
@@ -704,9 +705,7 @@ def _sol_rpc(method: str, params: list, cfg: dict) -> Any:
 
 
 def _sol_key(item: Any) -> str:
-    if isinstance(item, dict):
-        return str(item.get("pubkey") or "")
-    return str(item or "")
+    return _dict_field_str(item, "pubkey")
 
 
 def _sol_token_deltas(meta: dict, address: str) -> dict[str, tuple[float, int]]:

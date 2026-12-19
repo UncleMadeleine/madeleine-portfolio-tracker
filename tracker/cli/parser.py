@@ -109,6 +109,37 @@ def positive_int(value: str) -> int:
     return n
 
 
+def _add_months_arg(p, help: str = "拉取近 N 个月日线") -> None:
+    p.add_argument("--months", type=positive_int, default=12, help=help)
+
+
+def _add_period_arg(p, help: str = "K线周期 (默认日K)") -> None:
+    p.add_argument(
+        "--period",
+        choices=["daily", "weekly", "monthly"],
+        default="daily",
+        help=help,
+    )
+
+
+def _add_ma_arg(p, help: str = "均线周期, 逗号分隔 (如 5,10,20,60)") -> None:
+    p.add_argument("--ma", default="5,20,60", help=help)
+
+
+def _add_output_arg(p, help: str) -> None:
+    p.add_argument("--output", "-o", default=None, help=help)
+
+
+def _add_png_arg(p, help: str) -> None:
+    p.add_argument("--png", action="store_true", help=help)
+
+
+def _add_open_arg(p) -> None:
+    p.add_argument(
+        "--open", dest="open_browser", action="store_true", help="生成后自动在浏览器打开"
+    )
+
+
 def _add_snapshot_parser(sub: argparse.ArgumentParser) -> None:
     # ---- snapshot ----
     p_snap = _subparser(sub, 
@@ -547,18 +578,9 @@ def _add_kline_parser(sub: argparse.ArgumentParser) -> None:
         "symbol",
         help="Yahoo 代码或名称片段 (非法代码自动搜索回退), 如 AAPL 0700.HK 腾讯",
     )
-    p_k.add_argument(
-        "--months", type=positive_int, default=12, help="拉取近 N 个月日线"
-    )
-    p_k.add_argument(
-        "--period",
-        choices=["daily", "weekly", "monthly"],
-        default="daily",
-        help="K线周期 (默认日K)",
-    )
-    p_k.add_argument(
-        "--ma", default="5,20,60", help="均线周期, 逗号分隔 (如 5,10,20,60)"
-    )
+    _add_months_arg(p_k)
+    _add_period_arg(p_k)
+    _add_ma_arg(p_k)
     p_k.add_argument("--no-volume", action="store_true", help="隐藏成交量副图")
     p_k.add_argument(
         "--ratio",
@@ -575,23 +597,13 @@ def _add_kline_parser(sub: argparse.ArgumentParser) -> None:
     _add_refresh_arg(p_k, "忽略缓存强制刷新")
     _add_quote_source_flags(p_k)
     _add_crypto_source_arg(p_k)
-    p_k.add_argument(
-        "--output",
-        "-o",
-        default=None,
-        help="输出路径 (默认 var/kline_<代码>.html; .png 结尾自动输出 PNG)",
+    _add_output_arg(
+        p_k, "输出路径 (默认 var/kline_<代码>.html; .png 结尾自动输出 PNG)"
     )
-    p_k.add_argument(
-        "--png",
-        action="store_true",
-        help="输出 PNG 图片 (默认 var/kline_<代码>.png; 也可用 -o 文件名.png)",
+    _add_png_arg(
+        p_k, "输出 PNG 图片 (默认 var/kline_<代码>.png; 也可用 -o 文件名.png)"
     )
-    p_k.add_argument(
-        "--open",
-        dest="open_browser",
-        action="store_true",
-        help="生成后自动在浏览器打开",
-    )
+    _add_open_arg(p_k)
     _add_json_arg(p_k, "输出 JSON 数据 (不生成图表)")
     p_k.set_defaults(func=_cmd(".kline", "cmd_kline"))
 
@@ -691,15 +703,8 @@ def _add_compare_parser(sub: argparse.ArgumentParser) -> None:
     p_cmp.add_argument(
         "symbols", nargs="+", help="2+ 个代码/名称片段 (宽松输入, 自动搜索回退)"
     )
-    p_cmp.add_argument(
-        "--months", type=positive_int, default=12, help="对比近 N 个月 (默认 12)"
-    )
-    p_cmp.add_argument(
-        "--period",
-        choices=["daily", "weekly", "monthly"],
-        default="daily",
-        help="周期 (默认日K)",
-    )
+    _add_months_arg(p_cmp, "对比近 N 个月 (默认 12)")
+    _add_period_arg(p_cmp, "周期 (默认日K)")
     p_cmp.add_argument(
         "--metric",
         choices=["price", "mcap"],
@@ -731,23 +736,11 @@ def _add_compare_parser(sub: argparse.ArgumentParser) -> None:
     _add_quote_source_flags(p_cmp)
     _add_refresh_arg(p_cmp, "忽略 K线/市值/基本面/汇率缓存与负缓存, 强制重新取数")
     _add_crypto_source_arg(p_cmp)
-    p_cmp.add_argument(
-        "--output",
-        "-o",
-        default=None,
-        help="输出路径 (默认 var/compare_<代码>.html; .png 结尾自动输出 PNG)",
+    _add_output_arg(
+        p_cmp, "输出路径 (默认 var/compare_<代码>.html; .png 结尾自动输出 PNG)"
     )
-    p_cmp.add_argument(
-        "--png",
-        action="store_true",
-        help="输出 PNG 图片 (默认 var/compare_<代码>.png)",
-    )
-    p_cmp.add_argument(
-        "--open",
-        dest="open_browser",
-        action="store_true",
-        help="生成后自动在浏览器打开",
-    )
+    _add_png_arg(p_cmp, "输出 PNG 图片 (默认 var/compare_<代码>.png)")
+    _add_open_arg(p_cmp)
     _add_json_arg(p_cmp, "输出 JSON (每代码归一化序列 + 区间涨跌)")
     p_cmp.set_defaults(func=_cmd(".compare", "cmd_compare"))
 
@@ -773,39 +766,18 @@ def _add_index_kline_parser(sub: argparse.ArgumentParser) -> None:
         help="指数代码 IX.<KEY>, 如 IX.DXY / IX.VIX / IX.URANIUM / IX.CSI300",
     )
     p_ik.add_argument("--list", action="store_true", help="列出已收录指数目录")
-    p_ik.add_argument(
-        "--months", type=positive_int, default=12, help="拉取近 N 个月日线"
-    )
-    p_ik.add_argument(
-        "--period",
-        choices=["daily", "weekly", "monthly"],
-        default="daily",
-        help="K线周期 (默认日K)",
-    )
-    p_ik.add_argument(
-        "--ma", default="5,20,60", help="均线周期, 逗号分隔 (如 5,10,20,60)"
-    )
+    _add_months_arg(p_ik)
+    _add_period_arg(p_ik)
+    _add_ma_arg(p_ik)
     p_ik.add_argument(
         "--volume", action="store_true", help="显示成交量副图 (指数一般无意义)"
     )
     _add_refresh_arg(p_ik, "忽略缓存强制刷新")
-    p_ik.add_argument(
-        "--output",
-        "-o",
-        default=None,
-        help="输出路径 (默认 var/index_kline_<代码>.html; .png 结尾自动输出 PNG)",
+    _add_output_arg(
+        p_ik, "输出路径 (默认 var/index_kline_<代码>.html; .png 结尾自动输出 PNG)"
     )
-    p_ik.add_argument(
-        "--png",
-        action="store_true",
-        help="输出 PNG 图片 (默认 var/index_kline_<代码>.png)",
-    )
-    p_ik.add_argument(
-        "--open",
-        dest="open_browser",
-        action="store_true",
-        help="生成后自动在浏览器打开",
-    )
+    _add_png_arg(p_ik, "输出 PNG 图片 (默认 var/index_kline_<代码>.png)")
+    _add_open_arg(p_ik)
     _add_json_arg(p_ik, "输出 JSON 数据 (不生成图表)")
     p_ik.set_defaults(func=_cmd(".index_kline", "cmd_index_kline"))
 

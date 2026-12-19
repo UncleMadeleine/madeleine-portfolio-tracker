@@ -17,6 +17,7 @@ from .deps import yfinance as _yf
 from .filings_parse import (
     Filing,
     _clean_text,
+    _date_by_pattern,
     _finalize,
     _finalize_same_day,
     _hk_date,
@@ -111,17 +112,38 @@ _US_FORMS = {
     "DEF 14A": "股东会委托书 (DEF 14A)",
 }
 
+
+def _first_kind(text: str, rules: tuple) -> str:
+    """按规则顺序返回首个命中的报告类型; 全不命中返回空串."""
+    for pattern, label in rules:
+        if pattern.search(text):
+            return label
+    return ""
+
+
+_CN_KIND_RULES = (
+    (_CN_INTERIM, "半年度报告"),
+    (_CN_ANNUAL, "年度报告"),
+    (_CN_QUARTER, "季度报告"),
+)
+_HK_KIND_RULES = (
+    (_HK_ANNUAL, "年度报告"),
+    (_HK_INTERIM, "中期报告"),
+    (_HK_QUARTER, "季度报告"),
+)
+_AU_KIND_RULES = (
+    (_AU_ANNUAL, "年度报告"),
+    (_AU_INTERIM, "半年度报告"),
+    (_AU_QUARTER, "季度报告"),
+    (_AU_ANNUAL_RESULT, "年度业绩"),
+    (_AU_INTERIM_RESULT, "半年度业绩"),
+)
+
 # ---------- A股 / 北交所: 巨潮资讯 ----------
 
 
 def _cn_kind(title: str) -> str:
-    if _CN_INTERIM.search(title):
-        return "半年度报告"
-    if _CN_ANNUAL.search(title):
-        return "年度报告"
-    if _CN_QUARTER.search(title):
-        return "季度报告"
-    return ""
+    return _first_kind(title, _CN_KIND_RULES)
 
 
 def _cn_filings_from_df(df, limit: int = 6) -> list[Filing]:
@@ -179,13 +201,7 @@ def _cn_filings(code: str, limit: int) -> list[Filing]:
 
 
 def _hk_kind(text: str) -> str:
-    if _HK_ANNUAL.search(text):
-        return "年度报告"
-    if _HK_INTERIM.search(text):
-        return "中期报告"
-    if _HK_QUARTER.search(text):
-        return "季度报告"
-    return ""
+    return _first_kind(text, _HK_KIND_RULES)
 
 
 def _hk_filings_from_items(items, limit: int = 6) -> list[Filing]:
@@ -306,17 +322,7 @@ def _hk_filings(code: str, limit: int) -> list[Filing]:
 def _au_kind(title: str) -> str:
     if _AU_EXCLUDE.search(title):
         return ""
-    if _AU_ANNUAL.search(title):
-        return "年度报告"
-    if _AU_INTERIM.search(title):
-        return "半年度报告"
-    if _AU_QUARTER.search(title):
-        return "季度报告"
-    if _AU_ANNUAL_RESULT.search(title):
-        return "年度业绩"
-    if _AU_INTERIM_RESULT.search(title):
-        return "半年度业绩"
-    return ""
+    return _first_kind(title, _AU_KIND_RULES)
 
 
 def _au_filings_from_html(text: str, limit: int = 6) -> list[Filing]:
@@ -331,14 +337,9 @@ def _au_filings_from_html(text: str, limit: int = 6) -> list[Filing]:
         )
         if link_match is None:
             continue
-        day = _iso_date(row)
+        day = _iso_date(row) or _hk_date(row)  # ASX 是 DD/MM/YYYY
         if not day:
-            # ASX 日期是 DD/MM/YYYY, 与 _iso_date 的 YYYY-MM-DD 口径不同
-            m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", row)
-            if not m:
-                continue
-            d, mo, y = m.groups()
-            day = f"{y}-{int(mo):02d}-{int(d):02d}"
+            continue
         title = _clean_text(link_match.group(2).split("<img", 1)[0])
         if not title:
             continue
@@ -648,11 +649,7 @@ def _jp_filings(code: str, limit: int) -> list[Filing]:
 
 def _kr_date(value: object) -> str:
     """DART 的 2026.03.10 → 2026-03-10."""
-    m = re.search(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", str(value or ""))
-    if not m:
-        return ""
-    y, mo, d = m.groups()
-    return f"{y}-{int(mo):02d}-{int(d):02d}"
+    return _date_by_pattern(value, r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
 
 
 def _kr_filings_from_html(

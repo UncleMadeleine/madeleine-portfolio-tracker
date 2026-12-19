@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import sqlite3
 import threading
 import time
@@ -26,7 +25,7 @@ from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 
-from .paths import data_home
+from .paths import abs_env_path, data_home
 from .util import finite_float as _num
 from .util import normalize_dates as _normalize_dates
 
@@ -52,14 +51,7 @@ _COLUMNS = (
 
 def nav_db_path() -> Path:
     """历史净值库路径 (每次调用解析, 便于测试/容器用 TRACKER_NAV_DB 隔离)."""
-    raw = os.environ.get("TRACKER_NAV_DB")
-    if raw:
-        p = Path(raw).expanduser()
-        # 与 paths._abs_env 同口径: 相对路径随 CWD 漂移, 会让历史净值
-        # 「时有时无」; 忽略非法覆盖, 回落到数据目录。
-        if p.is_absolute():
-            return p
-    return data_home() / "nav_history.db"
+    return abs_env_path("TRACKER_NAV_DB", data_home() / "nav_history.db")
 
 
 def _create_schema(con: sqlite3.Connection) -> None:

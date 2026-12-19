@@ -12,22 +12,13 @@ from pathlib import Path
 from threading import Lock
 
 
-from .paths import var_dir
+from .paths import abs_env_path, var_dir
 
 # 行情缓存落在数据目录 var/ (安装位置无关); TRACKER_CACHE_DB 可显式指定
 # (测试隔离 / 只读挂载场景), 缺省 var/quotes_cache.db
 def _cache_db_path() -> Path:
-    """TRACKER_CACHE_DB 覆盖路径; 相对路径按 paths 模块同口径忽略.
-
-    相对路径会随 CWD 变成不同的库, 用户会看到「缓存/净值历史消失」,
-    与 TRACKER_HOME 的绝对路径要求保持一致。
-    """
-    raw = os.environ.get("TRACKER_CACHE_DB")
-    if raw:
-        p = Path(raw).expanduser()
-        if p.is_absolute():
-            return p
-    return var_dir() / "quotes_cache.db"
+    """TRACKER_CACHE_DB 覆盖路径; 相对路径按 paths 模块同口径忽略."""
+    return abs_env_path("TRACKER_CACHE_DB", var_dir() / "quotes_cache.db")
 
 
 CACHE_DB = _cache_db_path()

@@ -31,20 +31,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-try:  # Unix/macOS: 跨进程文件锁
-    import fcntl as _fcntl
-except ImportError:  # pragma: no cover - Windows
-    _fcntl = None
-try:  # Windows: 退化为字节范围锁
-    import msvcrt as _msvcrt
-except ImportError:  # pragma: no cover - Unix/macOS
-    _msvcrt = None
-
 from .. import events as events_mod
 from .. import prices
 from .. import storage
 from .. import yahoo_data
 from ..cache import CACHE_TTL, STALE_TTL
+from ..filelock import ensure_lockable_byte, try_lock, unlock, write_lock_info
 from ..fx import get_fx_rates
 from ..symbols import Market, canonical, parse
 from .refresh import RefreshCoordinator
@@ -567,37 +559,6 @@ def warm_lock_path() -> Path:
     return var_dir() / _WARM_LOCK_NAME
 
 
-def _lock_file_nonblocking(f) -> None:
-    """对已打开文件加跨进程独占锁; 被占用时抛 OSError."""
-    if _fcntl is not None:
-        _fcntl.flock(f.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-        return
-    if _msvcrt is not None:  # pragma: no cover - Windows
-        f.seek(0)
-        _msvcrt.locking(f.fileno(), _msvcrt.LK_NBLCK, 1)
-
-
-def _unlock_file(f) -> None:
-    try:
-        if _fcntl is not None:
-            _fcntl.flock(f.fileno(), _fcntl.LOCK_UN)
-        elif _msvcrt is not None:  # pragma: no cover - Windows
-            f.seek(0)
-            _msvcrt.locking(f.fileno(), _msvcrt.LK_UNLCK, 1)
-    except OSError:
-        pass
-
-
-def _ensure_lockable_byte(f) -> None:
-    """Windows 字节锁要求文件至少 1 字节; Unix 不需要."""
-    if _msvcrt is None or _fcntl is not None:  # pragma: no cover - Windows
-        return
-    f.seek(0, os.SEEK_END)
-    if f.tell() == 0:
-        f.write(" ")
-        f.flush()
-
-
 def acquire_warm_leader(role: str = "warm") -> bool:
     """尝试成为全机唯一常驻保温 leader; 成功返回 True.
 
@@ -619,20 +580,12 @@ def acquire_warm_leader(role: str = "warm") -> bool:
             logger.warning("无法创建共享保温锁 %s, 本进程按独立保温启动", path)
             return True
         try:
-            _ensure_lockable_byte(f)
-            _lock_file_nonblocking(f)
+            ensure_lockable_byte(f)
+            try_lock(f)
         except OSError:
             f.close()
             return False
-        try:
-            if _fcntl is not None:
-                f.seek(0)
-                f.truncate()
-            f.seek(0)
-            f.write(f"{os.getpid()} {role}\n")
-            f.flush()
-        except OSError:
-            pass  # 诊断文本写失败不影响锁本身
+        write_lock_info(f, f"{os.getpid()} {role}\n")
         _leader_file = f
         _leader_role = role
         _leader_denied_logged = False
@@ -648,7 +601,7 @@ def release_warm_leader() -> None:
         _leader_file = None
         _leader_role = None
     if f is not None:
-        _unlock_file(f)
+        unlock(f)
         f.close()
 
 
@@ -665,12 +618,12 @@ def warm_lock_held_by_other() -> bool:
     except OSError:
         return False
     try:
-        _ensure_lockable_byte(f)
-        _lock_file_nonblocking(f)
+        ensure_lockable_byte(f)
+        try_lock(f)
     except OSError:
         f.close()
         return True
-    _unlock_file(f)
+    unlock(f)
     f.close()
     return False
 

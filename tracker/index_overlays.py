@@ -30,6 +30,7 @@ from . import charting
 from .index_erp import ERP_PRESETS
 from .index_ratios import RATIO_PRESETS
 from .symbols import INDEX_CATALOG
+from .util import lookup_key
 
 
 @dataclass(frozen=True)
@@ -89,12 +90,12 @@ SERIES_PRESET_BY_SYMBOL: dict[str, SeriesPreset] = {p.symbol: p for p in OAS_PRE
 
 def series_preset_for_label(label: str) -> SeriesPreset | None:
     """下拉框展示名 → 单序列预设; 「无」/比率标签/未知标签返回 None."""
-    return SERIES_PRESET_BY_LABEL.get(str(label or "").strip())
+    return lookup_key(SERIES_PRESET_BY_LABEL, label)
 
 
 def series_preset_for_index(symbol: str) -> SeriesPreset | None:
     """指数代码 (IX.HY_OAS 等) → 单序列预设; 其它指数返回 None."""
-    return SERIES_PRESET_BY_SYMBOL.get(str(symbol or "").strip().upper())
+    return lookup_key(SERIES_PRESET_BY_SYMBOL, symbol, upper=True)
 
 
 def overlay_option_labels() -> list[str]:

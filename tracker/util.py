@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import Future, InvalidStateError
+from datetime import datetime
 from pathlib import Path
 
 #: with_timeout 同时存活的守护线程上限. 阻塞型第三方调用超时后线程无法被
@@ -52,7 +53,6 @@ def prune_ttl_cache(
         ]
         for k in oldest:
             cache.pop(k, None)
-
 
 
 def finite_float(value: object) -> float | None:
@@ -224,6 +224,40 @@ def format_pct(value: object) -> str:
     """百分数 (输入已是 0-100 口径): 缺失显示破折号."""
     v = finite_float(value)
     return "—" if v is None else f"{v:.2f}%"
+
+
+def format_ts(value: float) -> str:
+    """Unix 时间戳 → "YYYY-MM-DD HH:MM"; 缺失/0 显示破折号.
+
+    CLI 表格与基本面页展示缓存抓取时间时共用同一口径, 避免两处
+    strftime 格式各改各的。
+    """
+    if not value:
+        return "—"
+    return datetime.fromtimestamp(float(value)).strftime("%Y-%m-%d %H:%M")
+
+
+def dict_field_str(value: object, key: str) -> str:
+    """dict 取字段转字符串; 非 dict / 空值 → 空串.
+
+    区块链 API 的 hash / pubkey 字段有时直接是字符串, 有时是
+    ``{"hash": "0x..."}``, 钱包历史的两处解析统一走这里。
+    """
+    if isinstance(value, dict):
+        return str(value.get(key) or "")
+    return str(value or "")
+
+
+def lookup_key(mapping: dict, value: object, *, upper: bool = False):
+    """按字符串键查表: 去空白, 可选大写归一; 未知键返回 None.
+
+    指数叠加预设的下拉标签与指数代码各自有 6 份 ``MAP.get(str(x).strip())``
+    包装, 收敛到这里避免 strip/upper 口径漂移。
+    """
+    key = str(value or "").strip()
+    if upper:
+        key = key.upper()
+    return mapping.get(key)
 
 
 def as_bool(value: object, default: bool = False) -> bool:

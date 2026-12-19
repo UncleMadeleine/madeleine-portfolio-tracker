@@ -14,6 +14,7 @@ from .chains import ETHERSCAN_V2 as _ETHERSCAN_V2
 from .chains import EVM_CHAIN_ID as _EVM_CHAIN_ID
 from .chains import ROUTESCAN_CHAINS as _ROUTESCAN_CHAINS
 from .chains import SNOWTRACE as _SNOWTRACE
+from .util import dict_field_str as _dict_field_str
 from .util import finite_float as _to_float
 from .wallet_history import (
     CONFIG_NAME,
@@ -193,6 +194,15 @@ def _routescan_pages(
     return items, truncated
 
 
+def _init_ledger(chain: str, address: str, tokenlist: str | None):
+    """三条 EVM 源共用的账本初始化: 原生币受信 + 已知合约集合."""
+    ledger = Ledger(chain=chain, address=address)
+    native = _native_asset(chain)
+    ledger.trust(native)
+    known = _known_contracts(chain, tokenlist)
+    return ledger, native, known
+
+
 def _fetch_evm_routescan(
     chain_id: int,
     chain: str,
@@ -205,10 +215,7 @@ def _fetch_evm_routescan(
     base = (
         f"https://api.routescan.io/v2/network/mainnet/evm/{chain_id}/address/{address}"
     )
-    ledger = Ledger(chain=chain, address=address)
-    native = _native_asset(chain)
-    ledger.trust(native)
-    known = _known_contracts(chain, tokenlist)
+    ledger, native, known = _init_ledger(chain, address, tokenlist)
 
     # 1. 当前原生币余额
     body = _http_json(f"{base}/gas-balance", timeout=float(cfg["timeout"]))
@@ -382,9 +389,7 @@ def _blockscout_pages(
 
 
 def _bs_hash(value: Any) -> str:
-    if isinstance(value, dict):
-        return str(value.get("hash") or "")
-    return str(value or "")
+    return _dict_field_str(value, "hash")
 
 
 def _tx_ok(value: Any) -> bool:
@@ -414,10 +419,7 @@ def _fetch_evm_blockscout(
     tokenlist: str | None = None,
 ) -> Ledger:
     base = base_url.rstrip("/") + f"/api/v2/addresses/{address}"
-    ledger = Ledger(chain=chain, address=address)
-    native = _native_asset(chain)
-    ledger.trust(native)
-    known = _known_contracts(chain, tokenlist)
+    ledger, native, known = _init_ledger(chain, address, tokenlist)
 
     # 当前原生币余额
     info = _http_json(base, timeout=float(cfg["timeout"]))
@@ -665,10 +667,7 @@ def _fetch_evm_etherscan_like(
     tokenlist: str | None = None,
 ) -> Ledger:
     key_params = {"apikey": api_key} if api_key else {}
-    ledger = Ledger(chain=chain, address=address)
-    native = _native_asset(chain)
-    ledger.trust(native)
-    known = _known_contracts(chain, tokenlist)
+    ledger, native, known = _init_ledger(chain, address, tokenlist)
 
     # 当前原生币余额
     result = _etherscan_result(

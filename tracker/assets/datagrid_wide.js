@@ -69,6 +69,36 @@ export default function (component) {
     if (df.style.maxWidth !== 'none') { df.style.maxWidth = 'none'; }
   }
 
+  // Streamlit 1.67 的 dataframe 默认允许拖动表头改列序 (useColumnReordering)。
+  // 手机上横向滑表格时手指常先落在表头, Glide 把这段手势当成列拖拽,
+  // 松手后列顺序被改掉 (表现为「表头顺序漂移」)。从 canvas 的 React fiber
+  // 拿到传给 Glide 的 onColumnMoved 并置空: 保留点击/排序菜单/列宽调整,
+  // 只关闭整列拖拽重排。props 会在 React 重渲染时重建, 所以既在 apply 时
+  // 打补丁, 也在 pointerdown 捕获阶段先打补丁, 赶在 Glide 的 window 监听前。
+  function disableColumnReorder(df) {
+    var canvas = df.querySelector('[data-testid="data-grid-canvas"]');
+    if (!canvas) { return; }
+    var fiberKey = null;
+    var keys = Object.keys(canvas);
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].indexOf('__reactFiber$') === 0) {
+        fiberKey = keys[k];
+        break;
+      }
+    }
+    if (!fiberKey) { return; }
+    var fiber = canvas[fiberKey];
+    for (var guard = 0; fiber && guard < 40; guard++, fiber = fiber.return) {
+      var propsKeys = ['memoizedProps', 'pendingProps'];
+      for (var j = 0; j < propsKeys.length; j++) {
+        var props = fiber[propsKeys[j]];
+        if (props && typeof props.onColumnMoved === 'function') {
+          try { props.onColumnMoved = undefined; } catch (e) {}
+        }
+      }
+    }
+  }
+
   function observeParent(parent) {
     if (!resizeObserver || !parent) { return; }
     if (observedParents) {
@@ -89,6 +119,7 @@ export default function (component) {
     if (!parent) { return; }
     observeParent(parent);
 
+    disableColumnReorder(df);
     var content = gridContentWidth(grid);
     var available = parent.clientWidth || 0;
     var widened = df.dataset.fpWideGrid === '1';
@@ -137,7 +168,17 @@ export default function (component) {
     }, 80);
   }
 
+  function onPointerDownCapture(ev) {
+    var t = ev.target;
+    if (!t || !t.closest) { return; }
+    var df = t.closest(
+      '[data-testid="stDataFrame"],[data-testid="stDataEditor"]'
+    );
+    if (df) { disableColumnReorder(df); }
+  }
+
   window.addEventListener('resize', schedule);
+  window.addEventListener('pointerdown', onPointerDownCapture, true);
 
   var resizeObserver = null;
   if (typeof ResizeObserver === 'function') {
@@ -161,6 +202,7 @@ export default function (component) {
     if (observer) { observer.disconnect(); observer = null; }
     if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
     window.removeEventListener('resize', schedule);
+    window.removeEventListener('pointerdown', onPointerDownCapture, true);
     window.__fpWideGridApply = null;
     window.__fpWideGridReady = false;
   };

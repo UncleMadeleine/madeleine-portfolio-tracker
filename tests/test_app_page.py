@@ -788,6 +788,11 @@ def test_theme_wide_datagrid_uses_outer_scroll():
     assert "ResizeObserver" in js
     assert "resize" in js
     assert "reset(" in js
+    # 手机横滑表头不能误触 Streamlit 的列拖拽重排 (onColumnMoved)
+    assert "disableColumnReorder" in js
+    assert "onColumnMoved" in js
+    assert "pointerdown" in js
+    assert "memoizedProps" in js
 
 
 def test_theme_data_editor_overlay_expands_for_long_text():

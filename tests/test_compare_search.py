@@ -90,3 +90,46 @@ def test_single_tab_search_unchanged(app):
     glb.set_value(next(o for o in glb.options if "NVDA" in o)).run()
     ti = [t for t in app.text_input if t.key == "kline_symbol"][0]
     assert ti.value == "NVDA"
+
+
+def test_consecutive_search_rebuilds_selectbox(app, monkeypatch):
+    """连续搜索: 选中结果/更换查询词后下拉必须重建, 不能残留旧选择."""
+    def _by_query(query, limit_per_domain=8):
+        if query == "nu":
+            return {
+                "cn": [],
+                "global": [
+                    {"code": "NU", "name": "Nu Holdings", "market": "US", "type": "global"},
+                    {"code": "NUE", "name": "Nucor", "market": "US", "type": "global"},
+                ],
+                "crypto": [],
+            }
+        if query == "axiay":
+            return {
+                "cn": [],
+                "global": [
+                    {"code": "AXIAY", "name": "Axia", "market": "US", "type": "global"}
+                ],
+                "crypto": [],
+            }
+        return {"cn": [], "global": [], "crypto": []}
+
+    monkeypatch.setattr(search_mod, "search_grouped", _by_query)
+    app.text_input("kline_search_query").set_value("nu").run()
+    first = next(s for s in app.selectbox if any(o.startswith("NU ") for o in s.options))
+    assert first.value is None
+    first.set_value("NU · Nu Holdings").run()
+    assert app.text_input("kline_symbol").value == "NU"
+    # 选中后旧 key 必须消失, 新下拉重置为空
+    rebuilt = next(s for s in app.selectbox if any(o.startswith("NU ") for o in s.options))
+    assert rebuilt.key != first.key
+    assert rebuilt.value is None
+    # 换查询词再搜: 必须出现 AXIAY 新结果, 且 not 残留旧 NU 选择
+    app.text_input("kline_search_query").set_value("axiay").run()
+    second = next(
+        s for s in app.selectbox if any(o.startswith("AXIAY ") for o in s.options)
+    )
+    assert second.key not in (first.key, rebuilt.key)
+    assert second.value is None
+    second.set_value("AXIAY · Axia").run()
+    assert app.text_input("kline_symbol").value == "AXIAY"

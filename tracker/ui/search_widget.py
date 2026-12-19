@@ -45,6 +45,18 @@ def render_symbol_search(
         help="输入代码或名称片段, 各市场分组展示匹配结果, 选中即可填入",
     )
     sq = (sq or "").strip()
+
+    # 下拉框 key 带递增 epoch: 选中结果或换搜索词后必须换 key 重建 widget。
+    # 只删 session_state[key] 在真实浏览器里不会清掉 BaseWeb select 的已选
+    # 展示值 (同一 key 会保留旧选择), 导致连续搜索时旧选项残留/新结果选不中;
+    # 换 key 后前端旧控件销毁, 新搜索词永远从空选择开始。
+    nonce_key = f"{prefix}_search_epoch"
+    last_query_key = f"{prefix}_search_last_query"
+    epoch = int(st.session_state.get(nonce_key, 0))
+    if st.session_state.get(last_query_key) != sq:
+        epoch += 1
+        st.session_state[nonce_key] = epoch
+        st.session_state[last_query_key] = sq
     if not sq:
         return
     if domains is None:
@@ -68,16 +80,18 @@ def render_symbol_search(
             continue
         options = [f"{r['code']} · {r['name']}" for r in items]
         code_by_opt = dict(zip(options, [r["code"] for r in items]))
-        key = f"{prefix}_search_select_{t}"
+        key = f"{prefix}_search_select_{t}_{epoch}"
 
-        def _pick(t=t, key=key, code_by_opt=code_by_opt):
+        def _pick(key=key, code_by_opt=code_by_opt):
             # key 必须绑默认参数: on_change 回调延迟执行时, 循环变量 key 已被
             # 覆盖成最后一个非空域的 key, 不绑会读到别的下拉框的值 (选中失效)
             code = code_by_opt.get(st.session_state.get(key))
             if code:
                 on_pick(code)
-            if st.session_state.get(key) is not None:
-                del st.session_state[key]  # 复位下拉, 同一结果可重复选
+            st.session_state[nonce_key] = (
+                int(st.session_state.get(nonce_key, 0)) + 1
+            )
+            st.session_state.pop(key, None)  # 清旧控件状态, 下次用新 key 重建
 
         st.selectbox(
             _LABELS[t],

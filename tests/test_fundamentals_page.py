@@ -233,9 +233,12 @@ def test_valuation_search_pick_fills_code(monkeypatch, kv_pairs):
     at, _ = _rendered(monkeypatch, kv_pairs)
     at.text_input(key="valuation_search_query").set_value("AAPL").run()
     assert not at.exception
-    at.selectbox(key="valuation_search_select_global").select(
-        "AAPL · Apple Inc."
-    ).run()
+    sb = next(
+        s
+        for s in at.selectbox
+        if s.key.startswith("valuation_search_select_global")
+    )
+    sb.select("AAPL · Apple Inc.").run()
     assert not at.exception
     assert at.text_input(key="valuation_symbol").value == "AAPL"
 

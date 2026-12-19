@@ -178,6 +178,117 @@ def test_watchlist_fullscreen_toggle(monkeypatch, tmp_path):
     assert at.button(key="watchlist_fullscreen_toggle").label == "全屏"
 
 
+def test_main_watchlist_editor_frame_uses_custom_name_only():
+    """主区编辑表名称列取条目手写 name, 不能被行情回退名污染."""
+    wview = pd.DataFrame(
+        [
+            {
+                "symbol": "AAPL",
+                "name": "Apple Inc.",
+                "market": "美股",
+                "metric": "price",
+                "upper_1": 140.0,
+                "note": "",
+            }
+        ]
+    )
+    df = portfolio_page._build_main_watchlist_editor_df(
+        wview, [{"symbol": "AAPL", "lists": ["美股"], "upper_1": 140.0}]
+    )
+    assert df.iloc[0]["name"] == ""
+    assert df.iloc[0]["lists"] == "美股"
+    assert df.iloc[0]["upper_1"] == 140.0
+
+
+def test_main_watchlist_edit_only_fullscreen_save_in_readonly(
+    monkeypatch, tmp_path
+):
+    """主表仅全屏可编辑; 退出全屏后只读但仍可保存全屏里的未保存修改."""
+    at = _boot_app(
+        monkeypatch,
+        tmp_path,
+        holdings=[],
+        watchlist=[
+            {
+                "symbol": "AAPL",
+                "lists": ["测试"],
+                "name": "苹果",
+                "upper_1": 140.0,
+                "note": "旧备注",
+                "pb": 1.5,
+                "custom": "keep",
+            },
+            {"symbol": "MSFT", "lists": ["其他"], "name": "微软", "upper_1": 500.0},
+        ],
+    )
+    at.selectbox(key="watch_scope").set_value("测试").run()
+    # 非全屏正常态: 主表只读, 不实例化主区 data_editor
+    assert not any(
+        d.key.startswith("watchlist_main_editor_") for d in at.data_editor
+    )
+    assert "save_watchlist_main_edit" not in [b.key for b in at.button]
+
+    at.button(key="watchlist_fullscreen_toggle").click().run(timeout=30)
+    assert not at.exception, at.exception
+    assert at.session_state["watchlist_fullscreen"] is True
+    # 无未保存修改: 保存按钮为次要颜色 (secondary)
+    assert (
+        at.button(key="save_watchlist_main_edit").proto.type == "secondary"
+    )
+    de = next(
+        d for d in at.data_editor if d.key.startswith("watchlist_main_editor_")
+    )
+    at.session_state[de.key] = {
+        "edited_rows": {
+            0: {
+                "name": "苹果新",
+                "lists": "美股, 测试",
+                "metric": "price",
+                "upper_1": 142.5,
+                "note": "",
+            }
+        },
+        "added_rows": [],
+        "deleted_rows": [],
+    }
+    at.run(timeout=30)
+    # 有未保存修改: 保存按钮切为主色高亮 (primary)
+    assert at.button(key="save_watchlist_main_edit").proto.type == "primary"
+
+    # 退出全屏: 主表不可继续编辑, 但保留「保存」保存刚才全屏中的修改
+    at.button(key="watchlist_fullscreen_toggle").click().run(timeout=30)
+    assert not at.exception, at.exception
+    assert at.session_state["watchlist_fullscreen"] is False
+    # 非全屏只读: 不再实例化主区 data_editor, 但保留保存/放弃按钮
+    assert not any(
+        d.key.startswith("watchlist_main_editor_") for d in at.data_editor
+    )
+    btn_keys = [b.key for b in at.button]
+    assert "save_watchlist_main_edit" in btn_keys
+    assert "cancel_watchlist_main_edit" in btn_keys
+    assert "delete_watchlist_selected" not in btn_keys
+    assert at.button(key="save_watchlist_main_edit").proto.type == "primary"
+    at.button(key="save_watchlist_main_edit").click().run(timeout=30)
+    assert not at.exception, at.exception
+    assert "save_watchlist_main_edit" not in [b.key for b in at.button]
+    assert "delete_watchlist_selected" in [b.key for b in at.button]
+
+    left = storage.load_watchlist(portfolio_page.WATCHLIST_PATH)["watchlist"]
+    by = {e["symbol"]: e for e in left}
+    assert set(by) == {"AAPL", "MSFT"}
+    aapl = by["AAPL"]
+    assert aapl["upper_1"] == 142.5
+    assert aapl["name"] == "苹果新"
+    assert aapl["lists"] == ["美股", "测试"]
+    assert aapl.get("note") is None  # 清空备注即删除键
+    assert aapl["metric"] == "price"  # 显式选 price 不被隐藏 pb 覆盖键改回
+    assert aapl["pb"] == 1.5 and aapl["custom"] == "keep"
+    # 当前范围外的条目原样保留
+    assert by["MSFT"]["upper_1"] == 500.0
+    assert by["MSFT"]["name"] == "微软"
+    assert by["MSFT"]["lists"] == ["其他"]
+
+
 def test_context_delete_watchlist_from_sidebar_editor(monkeypatch, tmp_path):
     """侧栏自选编辑器右键删除: trigger → 确认弹窗 → 锁内删除."""
     from tracker.ui import theme

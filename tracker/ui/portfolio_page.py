@@ -18,6 +18,7 @@ app.py 入口调用 ensure_warmers 启动) 在没有任何页面打开时照常�
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime
 
 import pandas as pd
@@ -26,7 +27,12 @@ import streamlit as st
 
 from tracker import nav, storage
 from tracker.analytics import build_view, summarize
-from tracker.storage import CorruptDataError, DataFileLocked
+from tracker.storage import (
+    CorruptDataError,
+    DataFileLocked,
+    normalize_watch_entry,
+    parse_lists,
+)
 from tracker.source_order import display_source
 from tracker.symbols import parse
 from .portfolio_data import (  # noqa: F401 - 兼容再导出
@@ -255,6 +261,232 @@ def _editor_has_unsaved(key: str) -> bool:
     )
 
 
+# 主区自选编辑模式可改的列 (与侧栏编辑器一致; mcap/pb 覆盖键仍不暴露)
+_WATCH_MAIN_EDITABLE = (
+    "name",
+    "lists",
+    "metric",
+    "upper_1",
+    "upper_2",
+    "lower_1",
+    "lower_2",
+    "note",
+)
+_WATCH_METRIC_OPTIONS = ("price", "pb", "mcap", "dividend_yield")
+_WATCH_THRESHOLD_COLS = ("upper_1", "upper_2", "lower_1", "lower_2")
+_WATCH_PENDING_EDITS_KEY = "_watchlist_main_pending_edits"
+
+
+def _watch_cell_blank(v) -> bool:
+    """data_editor 清空单元格产生的 None/NaN/空串统一视为空."""
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return v.strip() == ""
+    try:
+        return bool(pd.isna(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _build_main_watchlist_editor_df(
+    wview: pd.DataFrame, ordered_entries: list[dict]
+) -> pd.DataFrame:
+    """只读主表视图 → 主区可编辑表.
+
+    可编辑列取原始 watchlist 条目值 (尤其 name 不能用行情回退名, 否则
+    保存时会把行情英文名写盘污染配置), 行情/状态等计算列保留为只读参考。
+    """
+    df = wview.copy()
+    if "lists" not in df.columns:
+        pos = list(df.columns).index("name") + 1 if "name" in df.columns else 1
+        df.insert(pos, "lists", "")
+    entries = list(ordered_entries) + [{}] * max(0, len(df) - len(ordered_entries))
+
+    def col(fn) -> list:
+        return [fn(e if isinstance(e, dict) else {}) for e in entries[: len(df)]]
+
+    df["name"] = col(
+        lambda e: "" if _watch_cell_blank(e.get("name")) else str(e.get("name"))
+    )
+    df["lists"] = col(lambda e: ", ".join(parse_lists(e.get("lists"))))
+    df["metric"] = df["metric"].astype(str)
+    for k in ("upper_1", "upper_2", "lower_1", "lower_2"):
+        df[k] = pd.to_numeric(
+            pd.Series(col(lambda e, k=k: e.get(k)), index=df.index), errors="coerce"
+        )
+    df["note"] = col(
+        lambda e: "" if _watch_cell_blank(e.get("note")) else str(e.get("note"))
+    )
+    return df
+
+
+def _apply_main_watchlist_edits(
+    edited_df: pd.DataFrame,
+    ordered_entries: list[dict],
+    all_entries: list[dict],
+) -> list[dict]:
+    """主区编辑结果 → 完整 watchlist 条目列表 (保留范围外条目与隐藏键).
+
+    主区编辑模式只允许改阈值/基准/列表/名称/备注, 代码列只读; 范围外条目
+    原样保留, 条目里的 pb/mcap 覆盖键与第三方自定义键也不会丢。
+    """
+    updated: dict[str, dict] = {}
+    for i, orig in enumerate(ordered_entries):
+        if not isinstance(orig, dict):
+            continue
+        sym = str(orig.get("symbol") or "").strip()
+        key = _norm_sym(sym)
+        if not key:
+            continue
+        r = edited_df.iloc[i].to_dict() if i < len(edited_df) else {}
+        e = {
+            k: v
+            for k, v in orig.items()
+            if k not in _WATCH_MAIN_EDITABLE and k != "symbol"
+        }
+        e["symbol"] = sym
+        e["lists"] = parse_lists(r.get("lists"))
+        raw_metric = r.get("metric")
+        metric = (
+            "price"
+            if _watch_cell_blank(raw_metric)
+            else str(raw_metric).strip().lower()
+        )
+        e["metric"] = metric if metric in _WATCH_METRIC_OPTIONS else "price"
+        for k in ("upper_1", "upper_2", "lower_1", "lower_2"):
+            v = r.get(k)
+            if _watch_cell_blank(v):
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fv):
+                e[k] = fv
+        for k in ("name", "note"):
+            v = r.get(k)
+            if not _watch_cell_blank(v):
+                e[k] = str(v).strip() if k == "name" else str(v)
+        updated[key] = normalize_watch_entry(e)
+    out: list[dict] = []
+    for entry in all_entries:
+        key = _norm_sym(str(entry.get("symbol") or ""))
+        out.append(updated.get(key, entry))
+    return out
+
+
+def _watch_editable_equal(col: str, a, b) -> bool:
+    """编辑表单元格比较: 空值等价; 阈值按数值比, 文本按字符串比."""
+    a_blank, b_blank = _watch_cell_blank(a), _watch_cell_blank(b)
+    if a_blank or b_blank:
+        return a_blank and b_blank
+    if col in _WATCH_THRESHOLD_COLS:
+        try:
+            return math.isclose(
+                float(a), float(b), rel_tol=1e-12, abs_tol=1e-9
+            )
+        except (TypeError, ValueError):
+            return False
+    return str(a) == str(b)
+
+
+def _watch_editable_store(col: str, v):
+    """写入 session_state 的待保存值 (只存可序列化的原始值)."""
+    if _watch_cell_blank(v):
+        return None if col in _WATCH_THRESHOLD_COLS else ""
+    if col in _WATCH_THRESHOLD_COLS:
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        return fv if math.isfinite(fv) else None
+    return str(v).strip() if col == "name" else str(v)
+
+
+def _diff_main_watchlist_edits(
+    base_df: pd.DataFrame, current_df: pd.DataFrame
+) -> dict[str, dict]:
+    """当前编辑表相对磁盘基线的改动: {symbol: {col: value}}."""
+    pending: dict[str, dict] = {}
+    for i in range(min(len(base_df), len(current_df))):
+        sym = _norm_sym(str(base_df.iloc[i].get("symbol") or ""))
+        if not sym:
+            continue
+        changes: dict = {}
+        for col in _WATCH_MAIN_EDITABLE:
+            if col not in base_df.columns:
+                continue
+            a = base_df.iloc[i].get(col)
+            b = current_df.iloc[i].get(col)
+            if _watch_editable_equal(col, a, b):
+                continue
+            changes[col] = _watch_editable_store(col, b)
+        if changes:
+            pending[sym] = changes
+    return pending
+
+
+def _apply_pending_watchlist_edits(
+    df: pd.DataFrame, pending: dict[str, dict]
+) -> pd.DataFrame:
+    """把 session 里的全屏待保存改动覆盖到编辑表副本上 (只读展示/保存用)."""
+    out = df.copy()
+    if not pending:
+        return out
+    for i in range(len(out)):
+        sym = _norm_sym(str(out.iloc[i].get("symbol") or ""))
+        changes = pending.get(sym)
+        if not changes:
+            continue
+        for col, val in changes.items():
+            if col not in out.columns:
+                continue
+            if col in _WATCH_THRESHOLD_COLS and val is None:
+                out.iat[i, out.columns.get_loc(col)] = float("nan")
+            elif col in _WATCH_THRESHOLD_COLS:
+                try:
+                    out.iat[i, out.columns.get_loc(col)] = float(val)
+                except (TypeError, ValueError):
+                    out.iat[i, out.columns.get_loc(col)] = float("nan")
+            else:
+                out.iat[i, out.columns.get_loc(col)] = "" if val is None else val
+    for k in _WATCH_THRESHOLD_COLS:
+        if k in out.columns:
+            out[k] = pd.to_numeric(out[k], errors="coerce")
+    return out
+
+
+def _apply_editor_state_to_df(
+    df: pd.DataFrame, state
+) -> pd.DataFrame:
+    """把 data_editor session 状态 (edited_rows) 显式叠加到 DataFrame.
+
+    不依赖返回值的时序 (AppTest / 退出全屏瞬间): edited_rows 是相对当前
+    渲染基准的修改, 叠加到传入的基准表上即得最新编辑内容。
+    """
+    if not isinstance(state, dict):
+        return df
+    edits = state.get("edited_rows")
+    if not isinstance(edits, dict) or not edits:
+        return df
+    out = df.copy()
+    for row_idx, changes in edits.items():
+        try:
+            i = int(row_idx)
+        except (TypeError, ValueError):
+            continue
+        if i < 0 or i >= len(out) or not isinstance(changes, dict):
+            continue
+        for col, val in changes.items():
+            if col in out.columns:
+                out.iat[i, out.columns.get_loc(col)] = val
+    for k in _WATCH_THRESHOLD_COLS:
+        if k in out.columns:
+            out[k] = pd.to_numeric(out[k], errors="coerce")
+    return out
+
+
 def _confirm_delete(kind: str, symbols: list[str]) -> None:
     """删除持仓/自选的公共确认框: 锁内读-改-写, 不改动另一类数据."""
     cfg = _DELETE_CONFIG[kind]
@@ -411,6 +643,15 @@ def render_portfolio_page() -> None:
     scope_counts = {"全部": len(all_watch_entries)}
     for name in scope_names[1:]:
         scope_counts[name] = len(entries_for(watch, name))
+    # 全屏 = 主区可编辑态; 非全屏只读。退出全屏时若全屏里还有未保存的
+    # 修改, session 里的 data_editor 状态仍保留: 非全屏以只读表格展示,
+    # 并保留「保存」按钮, 可把刚才全屏中的修改直接落盘。
+    watch_edit_epoch = int(st.session_state.get("watchlist_edit_epoch", 0))
+    watch_editor_key = f"watchlist_main_editor_{watch_edit_epoch}"
+    watch_pending = st.session_state.get(_WATCH_PENDING_EDITS_KEY)
+    watch_pending_edit = isinstance(watch_pending, dict) and bool(watch_pending)
+    watch_fs = bool(st.session_state.get("watchlist_fullscreen", False))
+    watch_locked = watch_fs or watch_pending_edit
     scope = st.selectbox(
         "自选范围",
         scope_names,
@@ -419,7 +660,9 @@ def render_portfolio_page() -> None:
         help=(
             "只筛选「自选观察」与自选阈值提醒; 持仓明细、KPI 与净值走势"
             "始终统计全部持仓 (行情也只拉持仓 + 所选列表, 加快首屏)。"
+            "全屏编辑或有未保存的全屏修改时锁定范围, 避免修改跨范围错位。"
         ),
+        disabled=watch_locked,
         **STATIC_SELECT_KW,
     )
     # 「刷新选中」按钮在表格下方, 回调只把代码暂存; 这里取一次即清, 本次
@@ -783,7 +1026,6 @@ def render_portfolio_page() -> None:
             # 「自选范围」已前置到取数处 (key=watch_scope, 行情按范围拉取),
             # 视图 wview 与触发项 trig_all 均按同一范围构建, 此处只留排序
             # 与 TTM 股息率展示开关 (开关改值会 rerun, 顶部的 build 读取新值)。
-            watch_fs = bool(st.session_state.get("watchlist_fullscreen", False))
             with st.container(
                 key="watchlist_panel_fs" if watch_fs else "watchlist_panel"
             ):
@@ -793,6 +1035,7 @@ def render_portfolio_page() -> None:
                 yield_col.checkbox(
                     "显示 TTM 股息率",
                     key="watch_show_yield",
+                    disabled=watch_locked,
                     help=(
                         "勾选后为当前自选范围补 TTM 股息率列 "
                         "(源顺序沿用「实时行情」链, 6h 缓存); "
@@ -805,6 +1048,7 @@ def render_portfolio_page() -> None:
                     key="watch_sort",
                     label_visibility="collapsed",
                     width=200,
+                    disabled=watch_locked,
                     **STATIC_SELECT_KW,
                 )
                 if fs_col.button(
@@ -816,8 +1060,16 @@ def render_portfolio_page() -> None:
                     ),
                     key="watchlist_fullscreen_toggle",
                     width="stretch",
-                    help="让自选表占满整个浏览器视口, 大屏无需上下滚动; 再点一次退出",
+                    help=(
+                        "全屏查看并编辑自选表; 退出全屏后表格只读, "
+                        "但全屏里未保存的修改仍可点「保存」落盘"
+                    ),
                 ):
+                    old_epoch = int(st.session_state.get("watchlist_edit_epoch", 0))
+                    st.session_state.pop(
+                        f"watchlist_main_editor_{old_epoch}", None
+                    )
+                    st.session_state["watchlist_edit_epoch"] = old_epoch + 1
                     st.session_state["watchlist_fullscreen"] = not watch_fs
                     st.rerun()
                 trig = trig_all
@@ -859,109 +1111,267 @@ def render_portfolio_page() -> None:
                 else:
                     if "source" in wview.columns:
                         wview["source"] = wview["source"].map(display_source)
-                    styled_w = wview.style.map(_pnl_color, subset=["change_pct"]).map(
-                        lambda v: (
-                            f"color: {S.up_down_colors()[0]}; font-weight: 600"
-                            if str(v).startswith(("🟠", "🔴"))
-                            else (
-                                "color: #f0a30a; font-weight: 600"
-                                if str(v).startswith("🟡")
-                                else (
-                                    f"color: {S.up_down_colors()[1]}; font-weight: 600"
-                                    if str(v).startswith("🟢")
-                                    else ""
-                                )
-                            )
+                    watch_col_cfg = {
+                        "symbol": st.column_config.TextColumn("代码", width="small"),
+                        "name": st.column_config.TextColumn("名称", width="medium"),
+                        "market": st.column_config.TextColumn("市场", width="small"),
+                        "price": st.column_config.NumberColumn(
+                            "现价", format="%.3f", width="small"
                         ),
-                        subset=["status"],
-                    )
-                    w_event = st.dataframe(
-                        styled_w,
-                        on_select="rerun",
-                        selection_mode="multi-row",
-                        key="watchlist_detail_select",
-                        column_config={
-                            "symbol": st.column_config.TextColumn("代码", width="small"),
-                            "name": st.column_config.TextColumn("名称", width="medium"),
-                            "market": st.column_config.TextColumn("市场", width="small"),
-                            "price": st.column_config.NumberColumn(
-                                "现价", format="%.3f", width="small"
+                        "metric": st.column_config.TextColumn("基准", width="small"),
+                        "source": st.column_config.TextColumn(
+                            "数据来源",
+                            width="small",
+                            help="本次行情实际命中的数据源 (长桥/IBKR 优先时标注; 缓存沿用上次来源)",
+                        ),
+                        "currency": st.column_config.TextColumn("币种", width="small"),
+                        "book_value": st.column_config.NumberColumn(
+                            "每股净资产", format="%.2f", width="small"
+                        ),
+                        "market_cap": st.column_config.NumberColumn(
+                            "总市值", format="%.0f", width="small"
+                        ),
+                        "base_value": st.column_config.NumberColumn(
+                            "基准值", format="%.2f", width="small"
+                        ),
+                        "dividend_yield_ttm_pct": st.column_config.NumberColumn(
+                            "股息率 TTM",
+                            format="%.2f%%",
+                            width="small",
+                            help="最近 12 个月已派息 ÷ 现价 (Yahoo/EODHD, 6h 缓存)",
+                        ),
+                        "upper_1": st.column_config.NumberColumn(
+                            "上限 I", format="%.2f", width="small"
+                        ),
+                        "upper_2": st.column_config.NumberColumn(
+                            "上限 II", format="%.2f", width="small"
+                        ),
+                        "lower_1": st.column_config.NumberColumn(
+                            "下限 I", format="%.2f", width="small"
+                        ),
+                        "lower_2": st.column_config.NumberColumn(
+                            "下限 II", format="%.2f", width="small"
+                        ),
+                        "status": st.column_config.TextColumn("状态", width="small"),
+                        "change_pct": st.column_config.NumberColumn(
+                            "涨跌%", format="%+.2f%%", width="small"
+                        ),
+                        "dist_upper_1_pct": st.column_config.NumberColumn(
+                            "距上限 I %", format="%.1f", width="small"
+                        ),
+                        "dist_upper_2_pct": st.column_config.NumberColumn(
+                            "距上限 II %", format="%.1f", width="small"
+                        ),
+                        "dist_lower_1_pct": st.column_config.NumberColumn(
+                            "距下限 I %", format="%.1f", width="small"
+                        ),
+                        "dist_lower_2_pct": st.column_config.NumberColumn(
+                            "距下限 II %", format="%.1f", width="small"
+                        ),
+                        "note": st.column_config.TextColumn("备注", width="medium"),
+                        "triggered": None,
+                    }
+                    if watch_fs or watch_pending_edit:
+                        has_unsaved = False
+                        by_sym = {
+                            _norm_sym(str(e.get("symbol") or "")): e
+                            for e in watch_entries
+                        }
+                        ordered_entries = [
+                            by_sym.get(_norm_sym(str(sym)), {})
+                            for sym in wview["symbol"].tolist()
+                        ]
+                        disk_df = _build_main_watchlist_editor_df(
+                            wview, ordered_entries
+                        )
+                        pending_dict = (
+                            watch_pending if isinstance(watch_pending, dict) else {}
+                        )
+                        editor_col_cfg = {
+                            **watch_col_cfg,
+                            "name": st.column_config.TextColumn(
+                                "名称",
+                                width="medium",
+                                help="留空则沿用行情返回的名称",
                             ),
-                            "metric": st.column_config.TextColumn("基准", width="small"),
-                            "source": st.column_config.TextColumn(
-                                "数据来源",
+                            "lists": st.column_config.TextColumn(
+                                "所属列表 (逗号分隔)", width="medium"
+                            ),
+                            "metric": st.column_config.SelectboxColumn(
+                                "指标基准",
+                                options=list(_WATCH_METRIC_OPTIONS),
                                 width="small",
-                                help="本次行情实际命中的数据源 (长桥/IBKR 优先时标注; 缓存沿用上次来源)",
+                                help=(
+                                    "price=现价 (默认); pb=市净率; "
+                                    "mcap=总市值; dividend_yield=TTM 股息率"
+                                ),
                             ),
-                            "currency": st.column_config.TextColumn("币种", width="small"),
-                            "book_value": st.column_config.NumberColumn(
-                                "每股净资产", format="%.2f", width="small"
+                            "note": st.column_config.TextColumn(
+                                "备注", width="medium"
                             ),
-                            "market_cap": st.column_config.NumberColumn(
-                                "总市值", format="%.0f", width="small"
+                        }
+                        if watch_fs:
+                            shown_df = _apply_pending_watchlist_edits(
+                                disk_df, pending_dict
+                            )
+                            edited_w = st.data_editor(
+                                shown_df,
+                                key=watch_editor_key,
+                                hide_index=True,
+                                width="stretch",
+                                disabled=[
+                                    c
+                                    for c in shown_df.columns
+                                    if c not in _WATCH_MAIN_EDITABLE
+                                ],
+                                column_config=editor_col_cfg,
+                            )
+                            # 显式把 data_editor 的 edited_rows 叠到返回值上, 再
+                            # 与磁盘基线比出待保存改动存进 session: 退出全屏后
+                            # 不再依赖 data_editor 自身状态 (非全屏不渲染它)。
+                            current_df = _apply_editor_state_to_df(
+                                edited_w,
+                                st.session_state.get(watch_editor_key),
+                            )
+                            pending_now = _diff_main_watchlist_edits(
+                                disk_df, current_df
+                            )
+                            has_unsaved = bool(pending_now)
+                            if pending_now:
+                                st.session_state[_WATCH_PENDING_EDITS_KEY] = pending_now
+                            else:
+                                st.session_state.pop(_WATCH_PENDING_EDITS_KEY, None)
+                        else:
+                            current_df = _apply_pending_watchlist_edits(
+                                disk_df, pending_dict
+                            )
+                            has_unsaved = bool(pending_dict)
+                            st.dataframe(
+                                current_df,
+                                hide_index=True,
+                                width="stretch",
+                                column_config={
+                                    **watch_col_cfg,
+                                    "name": st.column_config.TextColumn(
+                                        "名称", width="medium"
+                                    ),
+                                    "lists": st.column_config.TextColumn(
+                                        "所属列表 (逗号分隔)", width="medium"
+                                    ),
+                                    "metric": st.column_config.TextColumn(
+                                        "指标基准", width="small"
+                                    ),
+                                    "note": st.column_config.TextColumn(
+                                        "备注", width="medium"
+                                    ),
+                                },
+                            )
+                        wc_save, wc_cancel, wc_hint = st.columns([1, 1, 3])
+                        if wc_save.button(
+                            "保存",
+                            # 有未保存修改才用主色高亮; 无修改退回次要按钮色,
+                            # 一眼区分「可保存的改动」与「空保存」两种状态。
+                            type="primary" if has_unsaved else "secondary",
+                            icon=":material/save:",
+                            width="stretch",
+                            key="save_watchlist_main_edit",
+                            help=(
+                                "保存当前修改"
+                                if has_unsaved
+                                else "没有未保存的修改"
                             ),
-                            "base_value": st.column_config.NumberColumn(
-                                "基准值", format="%.2f", width="small"
-                            ),
-                            "dividend_yield_ttm_pct": st.column_config.NumberColumn(
-                                "股息率 TTM",
-                                format="%.2f%%",
-                                width="small",
-                                help="最近 12 个月已派息 ÷ 现价 (Yahoo/EODHD, 6h 缓存)",
-                            ),
-                            "upper_1": st.column_config.NumberColumn(
-                                "上限 I", format="%.2f", width="small"
-                            ),
-                            "upper_2": st.column_config.NumberColumn(
-                                "上限 II", format="%.2f", width="small"
-                            ),
-                            "lower_1": st.column_config.NumberColumn(
-                                "下限 I", format="%.2f", width="small"
-                            ),
-                            "lower_2": st.column_config.NumberColumn(
-                                "下限 II", format="%.2f", width="small"
-                            ),
-                            "status": st.column_config.TextColumn("状态", width="small"),
-                            "change_pct": st.column_config.NumberColumn(
-                                "涨跌%", format="%+.2f%%", width="small"
-                            ),
-                            "dist_upper_1_pct": st.column_config.NumberColumn(
-                                "距上限 I %", format="%.1f", width="small"
-                            ),
-                            "dist_upper_2_pct": st.column_config.NumberColumn(
-                                "距上限 II %", format="%.1f", width="small"
-                            ),
-                            "dist_lower_1_pct": st.column_config.NumberColumn(
-                                "距下限 I %", format="%.1f", width="small"
-                            ),
-                            "dist_lower_2_pct": st.column_config.NumberColumn(
-                                "距下限 II %", format="%.1f", width="small"
-                            ),
-                            "note": st.column_config.TextColumn("备注", width="medium"),
-                            "triggered": None,
-                        },
-                    )
-                    w_selected = _selected_symbols(w_event, wview)
-                    st.session_state["_selected_watchlist"] = w_selected
-                    wc1, wc_rf, wc2 = st.columns([1, 1, 3])
-                    wc1.button(
-                        f"删除选中{f' ({len(w_selected)})' if w_selected else ''}",
-                        icon=":material/delete:",
-                        width="stretch",
-                        key="delete_watchlist_selected",
-                        disabled=not w_selected,
-                        on_click=_stage_delete_watchlist,
-                    )
-                    wc_rf.button(
-                        f"刷新选中{f' ({len(w_selected)})' if w_selected else ''}",
-                        icon=":material/refresh:",
-                        width="stretch",
-                        key="refresh_watchlist_selected",
-                        disabled=not w_selected,
-                        on_click=_stage_refresh_watchlist,
-                        help="只强制重取选中代码 (跳过缓存与 5 分钟负缓存), 其它代码不重新请求",
-                    )
-                    if w_selected:
-                        wc2.caption("已选: " + "、".join(w_selected))
+                        ):
+                            try:
+                                new_entries = _apply_main_watchlist_edits(
+                                    current_df,
+                                    ordered_entries,
+                                    merge_entries(watch),
+                                )
+                                with storage.edit_watchlist(WATCHLIST_PATH) as wl:
+                                    wl["watchlist"] = new_entries
+                            except (DataFileLocked, CorruptDataError, OSError) as e:
+                                st.error(f"自选保存失败: {e}")
+                            else:
+                                _clear_quote_caches(fx=False)
+                                st.session_state.pop(_WATCH_PENDING_EDITS_KEY, None)
+                                st.session_state.pop(watch_editor_key, None)
+                                st.session_state["watchlist_edit_epoch"] = (
+                                    watch_edit_epoch + 1
+                                )
+                                st.toast("自选已保存")
+                                st.rerun()
+                        if wc_cancel.button(
+                            "放弃修改",
+                            icon=":material/undo:",
+                            width="stretch",
+                            key="cancel_watchlist_main_edit",
+                        ):
+                            st.session_state.pop(_WATCH_PENDING_EDITS_KEY, None)
+                            st.session_state.pop(watch_editor_key, None)
+                            st.session_state["watchlist_edit_epoch"] = (
+                                watch_edit_epoch + 1
+                            )
+                            st.rerun()
+                        wc_hint.caption(
+                            (
+                                "全屏编辑: 直接改阈值/基准/所属列表/名称/备注; "
+                                "代码列只读, 新增/删除代码走侧边栏或退出全屏。"
+                            )
+                            if watch_fs
+                            else (
+                                "非全屏模式不可继续编辑; 可点「保存」保存刚才"
+                                "全屏模式下的修改, 或点「全屏」继续编辑。"
+                            )
+                        )
                     else:
-                        wc2.caption("点击表格行可多选，再点「刷新选中」或「删除选中」。")
+                        styled_w = wview.style.map(
+                            _pnl_color, subset=["change_pct"]
+                        ).map(
+                            lambda v: (
+                                f"color: {S.up_down_colors()[0]}; font-weight: 600"
+                                if str(v).startswith(("🟠", "🔴"))
+                                else (
+                                    "color: #f0a30a; font-weight: 600"
+                                    if str(v).startswith("🟡")
+                                    else (
+                                        f"color: {S.up_down_colors()[1]}; font-weight: 600"
+                                        if str(v).startswith("🟢")
+                                        else ""
+                                    )
+                                )
+                            ),
+                            subset=["status"],
+                        )
+                        w_event = st.dataframe(
+                            styled_w,
+                            on_select="rerun",
+                            selection_mode="multi-row",
+                            key="watchlist_detail_select",
+                            column_config=watch_col_cfg,
+                        )
+                        w_selected = _selected_symbols(w_event, wview)
+                        st.session_state["_selected_watchlist"] = w_selected
+                        wc1, wc_rf, wc2 = st.columns([1, 1, 3])
+                        wc1.button(
+                            f"删除选中{f' ({len(w_selected)})' if w_selected else ''}",
+                            icon=":material/delete:",
+                            width="stretch",
+                            key="delete_watchlist_selected",
+                            disabled=not w_selected,
+                            on_click=_stage_delete_watchlist,
+                        )
+                        wc_rf.button(
+                            f"刷新选中{f' ({len(w_selected)})' if w_selected else ''}",
+                            icon=":material/refresh:",
+                            width="stretch",
+                            key="refresh_watchlist_selected",
+                            disabled=not w_selected,
+                            on_click=_stage_refresh_watchlist,
+                            help="只强制重取选中代码 (跳过缓存与 5 分钟负缓存), 其它代码不重新请求",
+                        )
+                        if w_selected:
+                            wc2.caption("已选: " + "、".join(w_selected))
+                        else:
+                            wc2.caption(
+                                "点击表格行可多选，再点「刷新选中」或「删除选中」。"
+                            )

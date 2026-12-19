@@ -404,14 +404,14 @@ h1, h2, h3, h4 {
     #0a0a0f !important;
 }
 .st-key-watchlist_panel_fs
-  > [data-testid="stElementContainer"].st-key-watchlist_detail_select {
+  > [data-testid="stElementContainer"]:has([data-testid="stDataFrame"]) {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 .st-key-watchlist_panel_fs
-  .st-key-watchlist_detail_select
+  > [data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
   [data-testid="stFullScreenFrame"] {
   flex: 1 1 auto !important;
   display: flex !important;
@@ -420,7 +420,7 @@ h1, h2, h3, h4 {
   min-height: 0 !important;
 }
 .st-key-watchlist_panel_fs
-  .st-key-watchlist_detail_select
+  > [data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
   [data-testid="stDataFrame"] {
   flex: 1 1 auto !important;
   display: flex !important;
@@ -429,7 +429,7 @@ h1, h2, h3, h4 {
   min-height: 0 !important;
 }
 .st-key-watchlist_panel_fs
-  .st-key-watchlist_detail_select
+  > [data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
   [data-testid="stDataFrameResizable"] {
   flex: 1 1 auto !important;
   display: flex !important;
@@ -439,7 +439,7 @@ h1, h2, h3, h4 {
   max-height: none !important;
 }
 .st-key-watchlist_panel_fs
-  .st-key-watchlist_detail_select
+  > [data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
   [data-testid="stDataFrameResizable"]
   > .stDataFrameGlideDataEditor {
   flex: 1 1 auto !important;

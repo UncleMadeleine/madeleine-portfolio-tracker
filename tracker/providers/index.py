@@ -23,7 +23,7 @@ Cameco 官网铀价 (IX.URANIUM/URANIUM_LT, 目录条目带 cameco 字段): 服�
 按预设从两条腿 (COMEX 黄金/白银、WTI 原油) 取数后相除得到点位序列, 返回
 平K线; 两条腿的日期对齐/精度与均值口径统一见 tracker.index_ratios。
 美国信用利差 (IX.IG_OAS/BBB_OAS/HY_OAS/CCC_OAS, 目录条目带 fred 字段):
-圣路易斯联储 FRED 免费 CSV 端点 (ICE BofA 日频 OAS), 零鉴权; 只有利差点位,
+圣路易斯联储 FRED 免费图表数据端点 (ICE BofA 日频 OAS), 零鉴权; 只有利差点位,
 无开高低 → 平K线, 单位百分点, 专属源无兜底。FRED 对 ICE BofA 系列当前只
 提供约 3 年滚动窗口且忽略日期参数, 全量取回后本地裁剪。
 美国国债收益率倒挂 (IX.US2Y/US10Y2Y/US10Y3M, 同样 fred 字段): FRED 的
@@ -39,8 +39,11 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
+import zipfile
 from datetime import datetime
 from hashlib import md5
+from xml.etree import ElementTree as ET
 
 import pandas as pd
 
@@ -86,13 +89,229 @@ def _slice_range(
 
 # ---------- FRED 信用利差源 (fred.stlouisfed.org) ----------
 
-# fredgraph.csv 是 FRED 的公开图表 CSV 端点: 零鉴权、无需 API key。ICE BofA
-# 信用利差系列均为日频、单位百分点 (3.85 = 3.85%), 缺失观察值以 "." 占位,
-# 只有点位没有开高低 → 与恒生/水泥网一样作平K线。
+# fredgraph.xls 是 FRED 的公开图表数据端点: 零鉴权、无需 API key, 虽然后缀
+# 是 .xls, 实际返回标准 XLSX (工作簿含 README + Daily 两个 sheet, Daily 里
+# A 列 observation_date、B 列序列值)。fredgraph.csv 端点会被 FRED/Akamai
+# 持续或间歇拦截返回 403 Access Denied, 而 .xls 端点稳定可用, 因此改走 .xls
+# 并用标准库 zipfile+XML 解析 (不新增 openpyxl 依赖)。注意 .xls 端点同样
+# 可能被前置 WAF 拦截, 所以国债收益率序列 (DGS2/T10Y2Y/T10Y3M) 优先从美国
+# 财政部官方收益率曲线 CSV 自算并取差, FRED 只作兜底; 信用利差 OAS 仍需
+# ICE BofA 数据, 只能走 FRED。
+# ICE BofA 信用利差系列均为日频、单位百分点 (3.85 = 3.85%), 缺失观察值在
+# XLSX 中为缺失单元格/空值, 统一丢弃以免把缺失日画成 0。
 # 注意: FRED 目前对 ICE BofA 系列只提供约 3 年滚动窗口, 且 cosd/coed 日期参数
 # 会被忽略 (实测传 1990 起仍只回 3 年), 因此全量取回后由 _slice_range 本地裁剪。
-_FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+_FRED_GRAPH_URL = "https://fred.stlouisfed.org/graph/fredgraph.xls"
 _FRED_TIMEOUT = 30.0
+# 美国财政部官方日频 par yield curve CSV (国债常数到期收益率, 与 FRED
+# DGS2/T10Y2Y/T10Y3M 同源; 无 Akamai 前置、无需 key, 一次返回完整历史)。
+_TREASURY_CSV_URL = (
+    "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+    "daily-treasury-rates.csv/all/all"
+    "?type=daily_treasury_yield_curve&field_tdr_date_value=all&page&_format=csv"
+)
+_TREASURY_TIMEOUT = 30.0
+# FRED series id → 财政部列: 单列取收益率; 双列取长端减短端算利差 (保留两位).
+_TREASURY_SERIES_COLUMNS = {
+    "DGS2": ("2 Yr",),
+    "T10Y2Y": ("10 Yr", "2 Yr"),
+    "T10Y3M": ("10 Yr", "3 Mo"),
+}
+# XLSX / 财政部 CSV 偶发 403/429/5xx 与网络超时时退避重试; 最后一轮仍失败再抛错.
+_FRED_ATTEMPTS = 4
+_TREASURY_ATTEMPTS = 2
+_FRED_RETRY_DELAYS = (0.7, 1.4, 2.8)
+_FRED_RETRY_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
+_FRED_XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_fred_sleep = time.sleep
+
+
+def _get_with_retry(
+    url: str,
+    *,
+    params: dict | None,
+    timeout: float,
+    label: str,
+    attempts: int = _FRED_ATTEMPTS,
+):
+    """带退避重试的 GET; 返回最终响应 (由调用方 raise_for_status)."""
+    req = _requests()
+    r = None
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            r = req.get(url, params=params, timeout=timeout)
+        except Exception as e:  # noqa: BLE001 - 网络/超时均可退避重试
+            last_exc = e
+            r = None
+        else:
+            status = int(getattr(r, "status_code", 0) or 0)
+            if status not in _FRED_RETRY_STATUSES or attempt + 1 >= attempts:
+                return r
+        if attempt + 1 < attempts:
+            _fred_sleep(
+                _FRED_RETRY_DELAYS[min(attempt, len(_FRED_RETRY_DELAYS) - 1)]
+            )
+    if r is not None:
+        return r
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"{label} 请求失败")
+
+
+def _fred_get_graph(series: str):
+    """带退避重试的 FRED 图表数据 GET; 返回最终响应 (由调用方 raise_for_status)."""
+    return _get_with_retry(
+        _FRED_GRAPH_URL,
+        params={"id": series},
+        timeout=_FRED_TIMEOUT,
+        label=f"FRED 序列 {series}",
+    )
+
+
+def _treasury_history(
+    series: str, start_date: str, end_date: str | None = None
+) -> pd.DataFrame:
+    """美国财政部 par yield curve CSV → 收益率或自算利差 (平K线).
+
+    DGS2 直接取 "2 Yr"; T10Y2Y = "10 Yr" - "2 Yr"; T10Y3M = "10 Yr" - "3 Mo".
+    财政部 CSV 与 FRED T10Y2Y/T10Y3M 同源, 自算利差四舍五入到两位小数与
+    FRED 序列口径一致。full history 一次拉回后本地按 start/end 裁剪。
+    """
+    cols = _TREASURY_SERIES_COLUMNS.get(series)
+    if not cols:
+        raise ValueError(f"FRED 序列 {series} 无财政部自算映射")
+    r = _get_with_retry(
+        _TREASURY_CSV_URL,
+        params=None,
+        timeout=_TREASURY_TIMEOUT,
+        label=f"Treasury 序列 {series}",
+        attempts=_TREASURY_ATTEMPTS,
+    )
+    r.raise_for_status()
+    try:
+        raw = pd.read_csv(
+            io.StringIO(r.text)
+        )
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, AttributeError) as exc:
+        raise RuntimeError(f"财政部收益率曲线 CSV 无法解析: {exc}") from exc
+    if "Date" not in raw.columns or any(c not in raw.columns for c in cols):
+        raise RuntimeError(
+            f"财政部收益率曲线 CSV 缺少列: Date / {' / '.join(cols)}"
+        )
+    dates = pd.to_datetime(raw["Date"], format="%m/%d/%Y", errors="coerce")
+    if len(cols) == 1:
+        close = pd.to_numeric(raw[cols[0]], errors="coerce")
+    else:
+        close = (
+            pd.to_numeric(raw[cols[0]], errors="coerce")
+            - pd.to_numeric(raw[cols[1]], errors="coerce")
+        ).round(2)
+    df = pd.DataFrame({"date": dates, "close": close})
+    df = df.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last")
+    if df.empty:
+        raise RuntimeError(f"财政部序列 {series} 返回空序列")
+    return _slice_range(_flat_ohlc(df), start_date, end_date)
+
+
+def _fred_xlsx_bytes_to_df(content: bytes, series: str) -> pd.DataFrame:
+    """FRED fredgraph.xls (XLSX) → date/close DataFrame (纯标准库解析)."""
+    ns = _FRED_XLSX_NS
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            names = set(z.namelist())
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in names:
+                root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                shared = [
+                    "".join(t.text or "" for t in si.iter(ns + "t"))
+                    for si in root.findall(ns + "si")
+                ]
+            sheet_files = sorted(
+                n
+                for n in names
+                if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)
+            )
+            rows: list[dict[str, str | None]] | None = None
+            for sheet_file in sheet_files:
+                root = ET.fromstring(z.read(sheet_file))
+                parsed: list[dict[str, str | None]] = []
+                for row_el in root.iter(ns + "row"):
+                    cells: dict[str, str | None] = {}
+                    for c in row_el.findall(ns + "c"):
+                        m = re.match(r"[A-Z]+", c.get("r", ""))
+                        col = m.group(0) if m else ""
+                        t = c.get("t")
+                        v_el = c.find(ns + "v")
+                        if t == "s" and v_el is not None and v_el.text is not None:
+                            try:
+                                val: str | None = shared[int(v_el.text)]
+                            except (ValueError, IndexError):
+                                val = None
+                        elif t == "inlineStr":
+                            is_el = c.find(ns + "is")
+                            val = (
+                                "".join(
+                                    tt.text or "" for tt in is_el.iter(ns + "t")
+                                )
+                                if is_el is not None
+                                else None
+                            )
+                        else:
+                            val = v_el.text if v_el is not None else None
+                        cells[col] = val
+                    if cells:
+                        parsed.append(cells)
+                if (
+                    parsed
+                    and str(parsed[0].get("A") or "")
+                    .strip()
+                    .lower()
+                    .startswith("observation_date")
+                ):
+                    rows = parsed
+                    break
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError) as exc:
+        raise RuntimeError(
+            f"FRED 序列 {series} 返回无法解析的 XLSX: {exc}"
+        ) from exc
+    if not rows:
+        raise RuntimeError(f"FRED 序列 {series} 返回无法解析的 XLSX: 缺少数据表")
+    data: list[tuple[object, object]] = []
+    for row in rows[1:]:
+        dv, cv = row.get("A"), row.get("B")
+        if dv is None or cv is None or str(cv).strip() in ("", "."):
+            continue
+        try:
+            date = pd.Timestamp("1899-12-30") + pd.to_timedelta(
+                float(dv), unit="D"
+            )
+        except (TypeError, ValueError):
+            date = pd.to_datetime(dv, errors="coerce")
+        data.append((date, cv))
+    if not data:
+        raise RuntimeError(f"FRED 序列 {series} 返回空序列")
+    df = pd.DataFrame(data, columns=["date", "close"])
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["close"] = pd.to_numeric(df["close"], errors="coerce")
+    df = df.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last")
+    if df.empty:
+        raise RuntimeError(f"FRED 序列 {series} 返回空序列")
+    return df
+
+
+def _fred_graph_history(
+    series: str, start_date: str, end_date: str | None = None
+) -> pd.DataFrame:
+    """FRED fredgraph.xls (XLSX) → 平K线 (缺失单元格丢弃)."""
+    r = _fred_get_graph(series)
+    r.raise_for_status()
+    content = getattr(r, "content", None)
+    if content is None:
+        text = getattr(r, "text", "")
+        content = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+    df = _fred_xlsx_bytes_to_df(content, series)
+    return _slice_range(_flat_ohlc(df), start_date, end_date)
 
 
 def _fred_history(
@@ -101,26 +320,27 @@ def _fred_history(
     """FRED 日频序列 → 平K线 (fred 字段 = FRED series id).
 
     信用利差是利差点位而非可交易价格, 所以 open=high=low=close、volume=0;
-    周/月K由上层 resample_ohlc 聚合出区间高低。CSV 第一列为 observation_date,
-    第二列为序列值; "." 占位与空值统一丢弃, 避免把缺失日画成 0。
+    周/月K由上层 resample_ohlc 聚合出区间高低。解析 fredgraph.xls 的 Daily
+    sheet: A 列 observation_date (Excel 日期序号), B 列序列值; 缺失单元格与
+    "." 占位统一丢弃, 避免把缺失日画成 0。
+
+    国债收益率/倒挂利差 (DGS2/T10Y2Y/T10Y3M) 优先用美国财政部官方收益率
+    曲线自算 (不经过 FRED/Akamai), 失败时才回退 FRED XLSX 端点; ICE BofA
+    信用利差 OAS 无法由收益率拼出, 直接走 FRED XLSX。
     """
     series = _catalog(p)["fred"]
-    r = _requests().get(_FRED_CSV_URL, params={"id": series}, timeout=_FRED_TIMEOUT)
-    r.raise_for_status()
-    try:
-        raw = pd.read_csv(io.StringIO(r.text))
-    except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
-        raise RuntimeError(f"FRED 序列 {series} 返回无法解析的 CSV: {exc}") from exc
-    if raw.shape[1] < 2:
-        raise RuntimeError(f"FRED 序列 {series} 返回列数不足")
-    df = raw.iloc[:, :2].copy()
-    df.columns = ["date", "close"]
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df = df.dropna(subset=["date", "close"]).drop_duplicates("date", keep="last")
-    if df.empty:
-        raise RuntimeError(f"FRED 序列 {series} 返回空序列")
-    return _slice_range(_flat_ohlc(df), start_date, end_date)
+    if series in _TREASURY_SERIES_COLUMNS:
+        try:
+            return _treasury_history(series, start_date, end_date)
+        except Exception as treasury_exc:  # noqa: BLE001 - 回退 FRED
+            try:
+                return _fred_graph_history(series, start_date, end_date)
+            except Exception as fred_exc:  # noqa: BLE001 - 合并报错
+                raise RuntimeError(
+                    f"FRED 序列 {series} 取数失败 "
+                    f"(财政部自算: {treasury_exc}; FRED: {fred_exc})"
+                ) from fred_exc
+    return _fred_graph_history(series, start_date, end_date)
 
 
 # ---------- 中国水泥网源 (index.ccement.com) ----------

@@ -304,10 +304,14 @@ def test_hsi_source_chain_is_exclusive():
 
 
 class _FakeResp:
-    def __init__(self, payload, status=200, text=""):
+    def __init__(self, payload, status=200, text="", content=None):
         self._payload = payload
         self.status_code = status
         self.text = text
+        if content is not None:
+            self.content = content
+        else:
+            self.content = text.encode("utf-8") if isinstance(text, str) else b""
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -563,27 +567,79 @@ def test_fred_source_chain_is_exclusive():
         assert chains[0].__source_id__ == "fred"
 
 
-def _fake_fred_requests(text, calls, status=200):
+def _fake_fred_requests(content, calls, status=200):
     class FakeRequests:
         @staticmethod
         def get(url, params=None, timeout=None):
             calls.append({"url": url, "params": params, "timeout": timeout})
-            return _FakeResp(None, status, text=text)
+            if isinstance(content, bytes):
+                return _FakeResp(None, status, content=content)
+            return _FakeResp(None, status, text=str(content))
 
     return FakeRequests
 
 
-_FRED_CSV = (
-    "observation_date,BAMLH0A0HYM2\n2026-10-13,3.10\n2026-10-14,.\n2026-10-15,3.25\n"
-)
+def _excel_serial(day: str) -> int:
+    from datetime import date
+
+    y, m, d = (int(x) for x in day.split("-"))
+    return (date(y, m, d) - date(1899, 12, 30)).days
 
 
-def test_fred_history_parses_csv_as_flat_kline(monkeypatch):
-    """FRED CSV → 平K线; '.' 缺失值丢弃, end_date 闭区间, 本地再切一次."""
+def _fred_xlsx(series: str = "BAMLH0A0HYM2", rows=None) -> bytes:
+    """构造与 FRED fredgraph.xls 同结构的极简 XLSX (Daily sheet)."""
+    import io as _io
+    import zipfile as _zip
+
+    if rows is None:
+        rows = [
+            (_excel_serial("2026-10-13"), "3.10"),
+            (_excel_serial("2026-10-14"), None),
+            (_excel_serial("2026-10-15"), "3.25"),
+        ]
+    shared = ["observation_date", series]
+    data_rows = []
+    for i, (serial, val) in enumerate(rows, start=2):
+        if val is None:
+            data_rows.append(
+                f'<row r="{i}"><c r="A{i}"><v>{serial}</v></c></row>'
+            )
+        else:
+            data_rows.append(
+                f'<row r="{i}"><c r="A{i}"><v>{serial}</v></c>'
+                f'<c r="B{i}"><v>{val}</v></c></row>'
+            )
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData>"
+        '<row r="1"><c r="A1" t="s"><v>0</v></c>'
+        '<c r="B1" t="s"><v>1</v></c></row>'
+        + "".join(data_rows)
+        + "</sheetData></worksheet>"
+    ).encode("utf-8")
+    strings = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        + "".join(f"<si><t>{s}</t></si>" for s in shared)
+        + "</sst>"
+    ).encode("utf-8")
+    buf = _io.BytesIO()
+    with _zip.ZipFile(buf, "w") as z:
+        z.writestr("xl/sharedStrings.xml", strings)
+        z.writestr("xl/worksheets/sheet2.xml", sheet)
+    return buf.getvalue()
+
+
+_FRED_XLSX = _fred_xlsx()
+
+
+def test_fred_history_parses_xlsx_as_flat_kline(monkeypatch):
+    """FRED XLSX → 平K线; 缺失单元格丢弃, end_date 闭区间, 本地再切一次."""
     from tracker.providers import index as idx_mod
 
     calls = []
-    monkeypatch.setattr(idx_mod, "_requests", _fake_fred_requests(_FRED_CSV, calls))
+    monkeypatch.setattr(idx_mod, "_requests", _fake_fred_requests(_FRED_XLSX, calls))
     df = idx_mod._fred_history(parse("IX.HY_OAS"), "2026-10-13", "2026-10-15")
     assert list(df.columns) == ["date", "open", "high", "low", "close", "volume"]
     assert [d.strftime("%Y-%m-%d") for d in df["date"]] == [
@@ -594,7 +650,8 @@ def test_fred_history_parses_csv_as_flat_kline(monkeypatch):
     row = df.iloc[-1]
     assert row["open"] == row["high"] == row["low"] == row["close"]
     assert (df["volume"] == 0.0).all()
-    assert calls[0]["url"] == idx_mod._FRED_CSV_URL
+    assert calls[0]["url"] == idx_mod._FRED_GRAPH_URL
+    assert calls[0]["url"].endswith("fredgraph.xls")
     assert calls[0]["params"] == {"id": "BAMLH0A0HYM2"}
 
 
@@ -602,24 +659,124 @@ def test_fred_history_rejects_empty_series(monkeypatch):
     """缺失值占满整个窗口必须显式报错, 不能产出空 DataFrame 静默通过."""
     from tracker.providers import index as idx_mod
 
-    monkeypatch.setattr(
-        idx_mod,
-        "_requests",
-        _fake_fred_requests("observation_date,BAMLH0A0HYM2\n2026-10-13,.\n", []),
-    )
+    empty = _fred_xlsx(rows=[(_excel_serial("2026-10-13"), None)])
+    monkeypatch.setattr(idx_mod, "_requests", _fake_fred_requests(empty, []))
     with pytest.raises(RuntimeError, match="空序列"):
         idx_mod._fred_history(parse("IX.HY_OAS"), "2026-10-01", None)
 
 
-def test_fred_history_rejects_non_csv(monkeypatch):
+def test_fred_history_rejects_invalid_payload(monkeypatch):
     """端点异常页/限流页必须转成异常, 不能把 HTML 当行情解析."""
     from tracker.providers import index as idx_mod
 
     monkeypatch.setattr(
         idx_mod, "_requests", _fake_fred_requests("<html>error</html>", [])
     )
-    with pytest.raises(RuntimeError, match="列数不足|无法解析"):
+    with pytest.raises(RuntimeError, match="无法解析"):
         idx_mod._fred_history(parse("IX.HY_OAS"), "2026-10-01", None)
+
+
+def test_fred_history_retries_intermittent_403(monkeypatch):
+    """FRED/Akamai 间歇 403: 退避重试后成功, 不能一次 403 就向用户报错."""
+    from tracker.providers import index as idx_mod
+
+    calls, sleeps = [], []
+    responses = [
+        _FakeResp(None, 403, text="Access Denied"),
+        _FakeResp(None, 200, content=_FRED_XLSX),
+    ]
+
+    class FakeRequests:
+        @staticmethod
+        def get(url, params=None, timeout=None):
+            calls.append({"url": url, "params": params, "timeout": timeout})
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+    monkeypatch.setattr(idx_mod, "_requests", FakeRequests)
+    monkeypatch.setattr(idx_mod, "_fred_sleep", sleeps.append)
+    df = idx_mod._fred_history(parse("IX.HY_OAS"), "2026-10-13", "2026-10-15")
+    assert len(calls) == 2
+    assert sleeps == [idx_mod._FRED_RETRY_DELAYS[0]]
+    assert df.iloc[-1]["close"] == pytest.approx(3.25)
+
+
+def test_fred_history_gives_up_after_max_403_retries(monkeypatch):
+    """连续 403 用尽重试次数后仍按原状态抛错, 不无限重试或静默返回空."""
+    from tracker.providers import index as idx_mod
+
+    calls, sleeps = [], []
+
+    class FakeRequests:
+        @staticmethod
+        def get(url, params=None, timeout=None):
+            calls.append(url)
+            return _FakeResp(None, 403, text="Access Denied")
+
+    monkeypatch.setattr(idx_mod, "_requests", FakeRequests)
+    monkeypatch.setattr(idx_mod, "_fred_sleep", sleeps.append)
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        idx_mod._fred_history(parse("IX.HY_OAS"), "2026-10-01", None)
+    assert len(calls) == idx_mod._FRED_ATTEMPTS
+    assert sleeps == list(idx_mod._FRED_RETRY_DELAYS)
+
+
+_TREASURY_CSV = (
+    'Date,"2 Yr","3 Mo","10 Yr"\n'
+    "12/18/2026,4.81,4.42,4.98\n"
+    "12/17/2026,4.75,4.35,4.90\n"
+    "12/16/2026,,,4.80\n"
+)
+
+
+def test_fred_treasury_spreads_computed_from_treasury_csv(monkeypatch):
+    """国债收益率/利差优先用财政部官方 CSV 自算, 不再依赖 FRED 端点."""
+    from tracker.providers import index as idx_mod
+
+    calls = []
+    monkeypatch.setattr(
+        idx_mod, "_requests", _fake_fred_requests(_TREASURY_CSV, calls)
+    )
+    df = idx_mod._fred_history(parse("IX.US10Y2Y"), "2026-12-16", "2026-12-18")
+    assert [d.strftime("%Y-%m-%d") for d in df["date"]] == [
+        "2026-12-17",
+        "2026-12-18",
+    ]
+    assert df["close"].tolist() == pytest.approx([0.15, 0.17])
+    assert calls[0]["url"] == idx_mod._TREASURY_CSV_URL
+    assert len(calls) == 1
+
+
+def test_fred_treasury_spread_10y3m_and_2y_from_treasury_csv(monkeypatch):
+    from tracker.providers import index as idx_mod
+
+    monkeypatch.setattr(idx_mod, "_requests", _fake_fred_requests(_TREASURY_CSV, []))
+    spread = idx_mod._fred_history(parse("IX.US10Y3M"), "2026-12-17", "2026-12-17")
+    assert spread["close"].tolist() == pytest.approx([0.55])
+    level = idx_mod._fred_history(parse("IX.US2Y"), "2026-12-18", "2026-12-18")
+    assert level["close"].tolist() == pytest.approx([4.81])
+
+
+def test_fred_history_falls_back_to_fred_xlsx_when_treasury_fails(monkeypatch):
+    """财政部 CSV 失败时仍回退 FRED XLSX 端点, 双源都能兜底."""
+    from tracker.providers import index as idx_mod
+
+    calls, sleeps = [], []
+
+    class FakeRequests:
+        @staticmethod
+        def get(url, params=None, timeout=None):
+            calls.append(url)
+            if "daily-treasury-rates" in url:
+                return _FakeResp(None, 403, text="Access Denied")
+            return _FakeResp(None, 200, content=_FRED_XLSX)
+
+    monkeypatch.setattr(idx_mod, "_requests", FakeRequests)
+    monkeypatch.setattr(idx_mod, "_fred_sleep", sleeps.append)
+    df = idx_mod._fred_history(parse("IX.US10Y2Y"), "2026-10-13", "2026-10-15")
+    assert df["close"].tolist() == pytest.approx([3.10, 3.25])
+    # 财政部重试耗尽后再打 FRED XLSX
+    assert calls[:3] == [idx_mod._TREASURY_CSV_URL] * 2 + [idx_mod._FRED_GRAPH_URL]
+    assert sleeps == [idx_mod._FRED_RETRY_DELAYS[0]]
 
 
 # ---------- 负值序列 (国债倒挂) 的清洗与渲染 ----------

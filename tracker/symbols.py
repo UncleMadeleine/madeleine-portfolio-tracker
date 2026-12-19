@@ -122,7 +122,7 @@ INDEX_GROUPS: dict[str, dict[str, dict[str, str]]] = {
     },
     # 美国信用利差 (FRED 日频 OAS, 单位百分点; 见 providers/index.py 的 _fred_history):
     # 投资级 → BBB → 高收益 → CCC 由高评级到低评级排列, 利差走阔通常对应风险偏好恶化。
-    # FRED 序列由 ICE BofA 编制, 免费 CSV 端点零鉴权 (无需 API key), 无第二数据源;
+    # FRED 序列由 ICE BofA 编制, 免费图表数据端点零鉴权 (无需 API key), 无第二数据源;
     # 目前只提供约 3 年滚动窗口, 选更长范围时曲线自然从有数据处开始。
     "信用利差": {
         "IG_OAS": {

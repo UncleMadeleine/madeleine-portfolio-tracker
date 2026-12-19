@@ -451,6 +451,7 @@ python -m tracker.cli wallet-nav solana H... --max-assets 20
 - 触发等级（从高到低）：`🔴 突破上限 II` / `🟠 突破上限 I` / `🟢 跌破下限 II` / `🟡 跌破下限 I`；触发项排在最前
 - 距离列：`距上限 I%` / `距上限 II%` / `距下限 I%` / `距下限 II%` = 触发还需变动百分之几（上下限同口径；上限为负 / 下限为正 = 已越过）
 - 页面顶部「自选范围」选 `全部` 或单个列表（只筛自选观察/阈值提醒，持仓与净值统计全部持仓）；「所属列表」列用逗号分隔编辑多归属
+- 自选观察 tab 右上角「全屏」按钮：自选表撑满整个浏览器视口，大屏无需上下滚动；点「退出全屏」恢复（表格自带工具栏也保留 Streamlit 原生全屏图标）
 - CLI：`--watchlist <列表名>` 只看某个列表（`全部` 合并去重）
 - CLI 只看触发的标的：`tracker watchlist triggered`（`--json` 输出 `triggered` 数组与 `count`，适合脚本/Agent 消费）
 - CLI 添加 PB 提醒：`tracker watchlist add 600036.SS --metric pb --upper1 1.2 --lower1 0.8`

@@ -163,6 +163,21 @@ def test_watch_scope_picker_marks_its_effect(monkeypatch, tmp_path):
     assert any("仅筛选自选观察" in str(c.value) for c in at.caption)
 
 
+def test_watchlist_fullscreen_toggle(monkeypatch, tmp_path):
+    """自选观察全屏按钮可切换 (容器 key 随之切换, 由 CSS 撑满视口)."""
+    at = _boot_app(monkeypatch, tmp_path, holdings=[], watchlist=None)
+    btn = at.button(key="watchlist_fullscreen_toggle")
+    assert btn.label == "全屏"
+    btn.click().run(timeout=30)
+    assert not at.exception, at.exception
+    assert at.session_state["watchlist_fullscreen"] is True
+    assert at.button(key="watchlist_fullscreen_toggle").label == "退出全屏"
+    at.button(key="watchlist_fullscreen_toggle").click().run(timeout=30)
+    assert not at.exception, at.exception
+    assert at.session_state["watchlist_fullscreen"] is False
+    assert at.button(key="watchlist_fullscreen_toggle").label == "全屏"
+
+
 def test_context_delete_watchlist_from_sidebar_editor(monkeypatch, tmp_path):
     """侧栏自选编辑器右键删除: trigger → 确认弹窗 → 锁内删除."""
     from tracker.ui import theme

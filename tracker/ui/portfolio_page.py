@@ -783,166 +783,185 @@ def render_portfolio_page() -> None:
             # 「自选范围」已前置到取数处 (key=watch_scope, 行情按范围拉取),
             # 视图 wview 与触发项 trig_all 均按同一范围构建, 此处只留排序
             # 与 TTM 股息率展示开关 (开关改值会 rerun, 顶部的 build 读取新值)。
-            yield_col, sort_col = st.columns([3, 2])
-            yield_col.checkbox(
-                "显示 TTM 股息率",
-                key="watch_show_yield",
-                help=(
-                    "勾选后为当前自选范围补 TTM 股息率列 "
-                    "(源顺序沿用「实时行情」链, 6h 缓存); "
-                    "首次冷启动会给每只股票发一次基本面请求。"
-                ),
-            )
-            sort_mode = sort_col.selectbox(
-                "排序",
-                ["默认 (触发优先)", "阈值等级", "当日涨跌幅 ↓", "当日涨跌幅 ↑"],
-                key="watch_sort",
-                label_visibility="collapsed",
-                width=200,
-                **STATIC_SELECT_KW,
-            )
-            trig = trig_all
-            # 批量行情失败时 wissues 可能上百条: 逐条 caption 会把自选表挤到
-            # 首屏之外。这里只留一行原因计数, 完整明细在上方「数据问题」里。
-            render_issue_summary(
-                wissues,
-                noun="自选数据问题",
-                hint="详情见上方「数据问题」",
-                details=False,
-            )
-            if not trig.empty:
-                # 触发项可能有几十上百条: 逐条 st.warning 会把自选表挤到几页
-                # 之外。这里折叠成一条摘要 + 定高滚动小表, 默认只占一行。
-                with st.expander(
-                    f"已触发 {len(trig)} 只 · {_trigger_summary(trig)}",
-                    icon=":material/notifications_active:",
-                    # 少量触发直接展开; 几十条时默认收起, 避免刷屏
-                    expanded=len(trig) <= 5,
-                ):
-                    _render_trigger_table(trig)
-            else:
-                st.caption(":material/check_circle: 自选中暂无阈值触发")
-            st.caption(
-                f"自选范围: {scope} ({len(watch_entries)} 只) · "
-                "只影响自选观察/阈值提醒, 持仓与净值统计全部持仓 · "
-                "阈值按当地货币, I 预警 / II 强提醒。"
-            )
-            if not wview.empty:
-                mode_map = {
-                    "默认 (触发优先)": "default",
-                    "阈值等级": "severity",
-                    "当日涨跌幅 ↓": "change_desc",
-                    "当日涨跌幅 ↑": "change_asc",
-                }
-                wview = sort_watchlist(wview, mode_map.get(sort_mode, "default"))
-            if wview.empty:
-                st.info("自选行情全部缺失 (行情源失败或代码无效), 详情见上方数据问题。")
-            else:
-                if "source" in wview.columns:
-                    wview["source"] = wview["source"].map(display_source)
-                styled_w = wview.style.map(_pnl_color, subset=["change_pct"]).map(
-                    lambda v: (
-                        f"color: {S.up_down_colors()[0]}; font-weight: 600"
-                        if str(v).startswith(("🟠", "🔴"))
-                        else (
-                            "color: #f0a30a; font-weight: 600"
-                            if str(v).startswith("🟡")
-                            else (
-                                f"color: {S.up_down_colors()[1]}; font-weight: 600"
-                                if str(v).startswith("🟢")
-                                else ""
-                            )
-                        )
+            watch_fs = bool(st.session_state.get("watchlist_fullscreen", False))
+            with st.container(
+                key="watchlist_panel_fs" if watch_fs else "watchlist_panel"
+            ):
+                yield_col, sort_col, fs_col = st.columns(
+                    [3, 2, 1], vertical_alignment="bottom"
+                )
+                yield_col.checkbox(
+                    "显示 TTM 股息率",
+                    key="watch_show_yield",
+                    help=(
+                        "勾选后为当前自选范围补 TTM 股息率列 "
+                        "(源顺序沿用「实时行情」链, 6h 缓存); "
+                        "首次冷启动会给每只股票发一次基本面请求。"
                     ),
-                    subset=["status"],
                 )
-                w_event = st.dataframe(
-                    styled_w,
-                    on_select="rerun",
-                    selection_mode="multi-row",
-                    key="watchlist_detail_select",
-                    column_config={
-                        "symbol": st.column_config.TextColumn("代码", width="small"),
-                        "name": st.column_config.TextColumn("名称", width="medium"),
-                        "market": st.column_config.TextColumn("市场", width="small"),
-                        "price": st.column_config.NumberColumn(
-                            "现价", format="%.3f", width="small"
-                        ),
-                        "metric": st.column_config.TextColumn("基准", width="small"),
-                        "source": st.column_config.TextColumn(
-                            "数据来源",
-                            width="small",
-                            help="本次行情实际命中的数据源 (长桥/IBKR 优先时标注; 缓存沿用上次来源)",
-                        ),
-                        "currency": st.column_config.TextColumn("币种", width="small"),
-                        "book_value": st.column_config.NumberColumn(
-                            "每股净资产", format="%.2f", width="small"
-                        ),
-                        "market_cap": st.column_config.NumberColumn(
-                            "总市值", format="%.0f", width="small"
-                        ),
-                        "base_value": st.column_config.NumberColumn(
-                            "基准值", format="%.2f", width="small"
-                        ),
-                        "dividend_yield_ttm_pct": st.column_config.NumberColumn(
-                            "股息率 TTM",
-                            format="%.2f%%",
-                            width="small",
-                            help="最近 12 个月已派息 ÷ 现价 (Yahoo/EODHD, 6h 缓存)",
-                        ),
-                        "upper_1": st.column_config.NumberColumn(
-                            "上限 I", format="%.2f", width="small"
-                        ),
-                        "upper_2": st.column_config.NumberColumn(
-                            "上限 II", format="%.2f", width="small"
-                        ),
-                        "lower_1": st.column_config.NumberColumn(
-                            "下限 I", format="%.2f", width="small"
-                        ),
-                        "lower_2": st.column_config.NumberColumn(
-                            "下限 II", format="%.2f", width="small"
-                        ),
-                        "status": st.column_config.TextColumn("状态", width="small"),
-                        "change_pct": st.column_config.NumberColumn(
-                            "涨跌%", format="%+.2f%%", width="small"
-                        ),
-                        "dist_upper_1_pct": st.column_config.NumberColumn(
-                            "距上限 I %", format="%.1f", width="small"
-                        ),
-                        "dist_upper_2_pct": st.column_config.NumberColumn(
-                            "距上限 II %", format="%.1f", width="small"
-                        ),
-                        "dist_lower_1_pct": st.column_config.NumberColumn(
-                            "距下限 I %", format="%.1f", width="small"
-                        ),
-                        "dist_lower_2_pct": st.column_config.NumberColumn(
-                            "距下限 II %", format="%.1f", width="small"
-                        ),
-                        "note": st.column_config.TextColumn("备注", width="medium"),
-                        "triggered": None,
-                    },
+                sort_mode = sort_col.selectbox(
+                    "排序",
+                    ["默认 (触发优先)", "阈值等级", "当日涨跌幅 ↓", "当日涨跌幅 ↑"],
+                    key="watch_sort",
+                    label_visibility="collapsed",
+                    width=200,
+                    **STATIC_SELECT_KW,
                 )
-                w_selected = _selected_symbols(w_event, wview)
-                st.session_state["_selected_watchlist"] = w_selected
-                wc1, wc_rf, wc2 = st.columns([1, 1, 3])
-                wc1.button(
-                    f"删除选中{f' ({len(w_selected)})' if w_selected else ''}",
-                    icon=":material/delete:",
+                if fs_col.button(
+                    "退出全屏" if watch_fs else "全屏",
+                    icon=(
+                        ":material/fullscreen_exit:"
+                        if watch_fs
+                        else ":material/fullscreen:"
+                    ),
+                    key="watchlist_fullscreen_toggle",
                     width="stretch",
-                    key="delete_watchlist_selected",
-                    disabled=not w_selected,
-                    on_click=_stage_delete_watchlist,
+                    help="让自选表占满整个浏览器视口, 大屏无需上下滚动; 再点一次退出",
+                ):
+                    st.session_state["watchlist_fullscreen"] = not watch_fs
+                    st.rerun()
+                trig = trig_all
+                # 批量行情失败时 wissues 可能上百条: 逐条 caption 会把自选表挤到
+                # 首屏之外。这里只留一行原因计数, 完整明细在上方「数据问题」里。
+                render_issue_summary(
+                    wissues,
+                    noun="自选数据问题",
+                    hint="详情见上方「数据问题」",
+                    details=False,
                 )
-                wc_rf.button(
-                    f"刷新选中{f' ({len(w_selected)})' if w_selected else ''}",
-                    icon=":material/refresh:",
-                    width="stretch",
-                    key="refresh_watchlist_selected",
-                    disabled=not w_selected,
-                    on_click=_stage_refresh_watchlist,
-                    help="只强制重取选中代码 (跳过缓存与 5 分钟负缓存), 其它代码不重新请求",
-                )
-                if w_selected:
-                    wc2.caption("已选: " + "、".join(w_selected))
+                if not trig.empty:
+                    # 触发项可能有几十上百条: 逐条 st.warning 会把自选表挤到几页
+                    # 之外。这里折叠成一条摘要 + 定高滚动小表, 默认只占一行。
+                    with st.expander(
+                        f"已触发 {len(trig)} 只 · {_trigger_summary(trig)}",
+                        icon=":material/notifications_active:",
+                        # 少量触发直接展开; 几十条时默认收起, 避免刷屏
+                        expanded=len(trig) <= 5,
+                    ):
+                        _render_trigger_table(trig)
                 else:
-                    wc2.caption("点击表格行可多选，再点「刷新选中」或「删除选中」。")
+                    st.caption(":material/check_circle: 自选中暂无阈值触发")
+                st.caption(
+                    f"自选范围: {scope} ({len(watch_entries)} 只) · "
+                    "只影响自选观察/阈值提醒, 持仓与净值统计全部持仓 · "
+                    "阈值按当地货币, I 预警 / II 强提醒。"
+                )
+                if not wview.empty:
+                    mode_map = {
+                        "默认 (触发优先)": "default",
+                        "阈值等级": "severity",
+                        "当日涨跌幅 ↓": "change_desc",
+                        "当日涨跌幅 ↑": "change_asc",
+                    }
+                    wview = sort_watchlist(wview, mode_map.get(sort_mode, "default"))
+                if wview.empty:
+                    st.info("自选行情全部缺失 (行情源失败或代码无效), 详情见上方数据问题。")
+                else:
+                    if "source" in wview.columns:
+                        wview["source"] = wview["source"].map(display_source)
+                    styled_w = wview.style.map(_pnl_color, subset=["change_pct"]).map(
+                        lambda v: (
+                            f"color: {S.up_down_colors()[0]}; font-weight: 600"
+                            if str(v).startswith(("🟠", "🔴"))
+                            else (
+                                "color: #f0a30a; font-weight: 600"
+                                if str(v).startswith("🟡")
+                                else (
+                                    f"color: {S.up_down_colors()[1]}; font-weight: 600"
+                                    if str(v).startswith("🟢")
+                                    else ""
+                                )
+                            )
+                        ),
+                        subset=["status"],
+                    )
+                    w_event = st.dataframe(
+                        styled_w,
+                        on_select="rerun",
+                        selection_mode="multi-row",
+                        key="watchlist_detail_select",
+                        column_config={
+                            "symbol": st.column_config.TextColumn("代码", width="small"),
+                            "name": st.column_config.TextColumn("名称", width="medium"),
+                            "market": st.column_config.TextColumn("市场", width="small"),
+                            "price": st.column_config.NumberColumn(
+                                "现价", format="%.3f", width="small"
+                            ),
+                            "metric": st.column_config.TextColumn("基准", width="small"),
+                            "source": st.column_config.TextColumn(
+                                "数据来源",
+                                width="small",
+                                help="本次行情实际命中的数据源 (长桥/IBKR 优先时标注; 缓存沿用上次来源)",
+                            ),
+                            "currency": st.column_config.TextColumn("币种", width="small"),
+                            "book_value": st.column_config.NumberColumn(
+                                "每股净资产", format="%.2f", width="small"
+                            ),
+                            "market_cap": st.column_config.NumberColumn(
+                                "总市值", format="%.0f", width="small"
+                            ),
+                            "base_value": st.column_config.NumberColumn(
+                                "基准值", format="%.2f", width="small"
+                            ),
+                            "dividend_yield_ttm_pct": st.column_config.NumberColumn(
+                                "股息率 TTM",
+                                format="%.2f%%",
+                                width="small",
+                                help="最近 12 个月已派息 ÷ 现价 (Yahoo/EODHD, 6h 缓存)",
+                            ),
+                            "upper_1": st.column_config.NumberColumn(
+                                "上限 I", format="%.2f", width="small"
+                            ),
+                            "upper_2": st.column_config.NumberColumn(
+                                "上限 II", format="%.2f", width="small"
+                            ),
+                            "lower_1": st.column_config.NumberColumn(
+                                "下限 I", format="%.2f", width="small"
+                            ),
+                            "lower_2": st.column_config.NumberColumn(
+                                "下限 II", format="%.2f", width="small"
+                            ),
+                            "status": st.column_config.TextColumn("状态", width="small"),
+                            "change_pct": st.column_config.NumberColumn(
+                                "涨跌%", format="%+.2f%%", width="small"
+                            ),
+                            "dist_upper_1_pct": st.column_config.NumberColumn(
+                                "距上限 I %", format="%.1f", width="small"
+                            ),
+                            "dist_upper_2_pct": st.column_config.NumberColumn(
+                                "距上限 II %", format="%.1f", width="small"
+                            ),
+                            "dist_lower_1_pct": st.column_config.NumberColumn(
+                                "距下限 I %", format="%.1f", width="small"
+                            ),
+                            "dist_lower_2_pct": st.column_config.NumberColumn(
+                                "距下限 II %", format="%.1f", width="small"
+                            ),
+                            "note": st.column_config.TextColumn("备注", width="medium"),
+                            "triggered": None,
+                        },
+                    )
+                    w_selected = _selected_symbols(w_event, wview)
+                    st.session_state["_selected_watchlist"] = w_selected
+                    wc1, wc_rf, wc2 = st.columns([1, 1, 3])
+                    wc1.button(
+                        f"删除选中{f' ({len(w_selected)})' if w_selected else ''}",
+                        icon=":material/delete:",
+                        width="stretch",
+                        key="delete_watchlist_selected",
+                        disabled=not w_selected,
+                        on_click=_stage_delete_watchlist,
+                    )
+                    wc_rf.button(
+                        f"刷新选中{f' ({len(w_selected)})' if w_selected else ''}",
+                        icon=":material/refresh:",
+                        width="stretch",
+                        key="refresh_watchlist_selected",
+                        disabled=not w_selected,
+                        on_click=_stage_refresh_watchlist,
+                        help="只强制重取选中代码 (跳过缓存与 5 分钟负缓存), 其它代码不重新请求",
+                    )
+                    if w_selected:
+                        wc2.caption("已选: " + "、".join(w_selected))
+                    else:
+                        wc2.caption("点击表格行可多选，再点「刷新选中」或「删除选中」。")

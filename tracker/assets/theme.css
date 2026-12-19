@@ -383,6 +383,70 @@ h1, h2, h3, h4 {
 }
 [data-testid="stDataFrame"] [data-testid="stElementToolbar"] { border-radius: 8px; }
 
+/* ---------- 自选观察全屏模式 (container key: watchlist_panel_fs) ---------- */
+.st-key-watchlist_panel_fs {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000000 !important;
+  width: auto !important;
+  max-width: none !important;
+  height: auto !important;
+  margin: 0 !important;
+  box-sizing: border-box;
+  padding: 0.85rem 1.25rem 1rem !important;
+  overflow: hidden !important;
+  background:
+    radial-gradient(
+      1100px 480px at 18% -10%,
+      rgba(0, 212, 255, 0.12),
+      transparent 60%
+    ),
+    #0a0a0f !important;
+}
+.st-key-watchlist_panel_fs
+  > [data-testid="stElementContainer"].st-key-watchlist_detail_select {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.st-key-watchlist_panel_fs
+  .st-key-watchlist_detail_select
+  [data-testid="stFullScreenFrame"] {
+  flex: 1 1 auto !important;
+  display: flex !important;
+  flex-direction: column;
+  height: auto !important;
+  min-height: 0 !important;
+}
+.st-key-watchlist_panel_fs
+  .st-key-watchlist_detail_select
+  [data-testid="stDataFrame"] {
+  flex: 1 1 auto !important;
+  display: flex !important;
+  flex-direction: column;
+  height: auto !important;
+  min-height: 0 !important;
+}
+.st-key-watchlist_panel_fs
+  .st-key-watchlist_detail_select
+  [data-testid="stDataFrameResizable"] {
+  flex: 1 1 auto !important;
+  display: flex !important;
+  flex-direction: column;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+.st-key-watchlist_panel_fs
+  .st-key-watchlist_detail_select
+  [data-testid="stDataFrameResizable"]
+  > .stDataFrameGlideDataEditor {
+  flex: 1 1 auto !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
 /* 单元格编辑浮层 (Glide overlay editor): 默认宽度跟随单元格最小宽 + 单行输入框
    固有宽度, 长备注/名称点开后只显示前一段. 让输入框按内容宽度自适应, 浮层
    扩展至可视区宽度 (桌面最多 400px), 点开即可看到完整文本. */

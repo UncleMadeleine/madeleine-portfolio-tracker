@@ -405,6 +405,39 @@ def test_parse_lists_string_sentinels_are_dropped():
     assert storage.parse_lists(["科技", None, float("nan"), "消费"]) == ["科技", "消费"]
 
 
+def test_parse_lists_normalizes_market_aliases():
+    """hk/us/cn 等市场别名收敛到现有列表名并去重, 不再裂出独立列表."""
+    assert storage.parse_lists("hk, US, cn, a股, 科技") == [
+        "港股",
+        "美股",
+        "A股",
+        "科技",
+    ]
+    assert storage.parse_lists(["HK", "港股", "hk", "Crypto", "crypto"]) == [
+        "港股",
+        "加密",
+    ]
+    assert storage.parse_lists("de,ca,au,ipo") == ["德股", "加股", "澳洲", "新股"]
+
+
+def test_watchlist_aliases_normalized_on_save_and_load(tmp_path):
+    """手写/第三方写入 hk 也会在读写两侧归一, 不会在界面留独立 hk 列表."""
+    p = tmp_path / "watchlist.json"
+    p.write_text(
+        json.dumps({"watchlist": [{"symbol": "1075.HK", "lists": ["hk"]}]}),
+        encoding="utf-8",
+    )
+    assert storage.load_watchlist(p)["watchlist"][0]["lists"] == ["港股"]
+
+    storage.save_watchlist(
+        {"watchlist": [{"symbol": "1075.HK", "lists": ["hk", "港股"]}]},
+        p,
+    )
+    assert json.loads(p.read_text(encoding="utf-8"))["watchlist"][0]["lists"] == [
+        "港股"
+    ]
+
+
 def test_load_rejects_non_object_top_level(tmp_path):
     """合法 JSON 但顶层非对象 (如把数组写进 portfolio.json) 不能静默返回 {}.
 

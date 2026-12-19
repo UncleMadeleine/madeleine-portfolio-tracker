@@ -50,6 +50,22 @@ class TestWatchlistCli:
             }
         ]
 
+    def test_add_normalizes_market_list_alias(self, tmp_path, capsys):
+        """--list hk 等市场别名落盘为规范列表名, 不创建独立 hk 列表."""
+        f = tmp_path / "w.json"
+        f.write_text(json.dumps({"watchlist": []}), encoding="utf-8")
+        _run(
+            capsys,
+            "watchlist",
+            "add",
+            "1075.HK",
+            "--file",
+            str(f),
+            "--list",
+            "hk",
+        )
+        assert _load(f)["watchlist"][0]["lists"] == ["港股"]
+
     def test_add_writes_name(self, tmp_path, capsys):
         """--name 落盘到条目 name 字段 (此前 add 从不写 name)."""
         f = tmp_path / "w.json"

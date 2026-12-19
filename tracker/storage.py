@@ -470,38 +470,73 @@ def save_portfolio(data: dict, path: str | Path | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
+# 常见市场/交易所代码别名 → 规范列表名 (大小写不敏感). 过去导入或手工写入
+# 可能把「港股」写成交易所后缀式 hk, 导致自选范围里多出同名不同标签的独立
+# 列表 (hk / 港股); 所有读写路径都经 parse_lists 归一, 别名不会再裂成新列表.
+_WATCH_LIST_ALIASES = {
+    "a股": "A股",
+    "ashare": "A股",
+    "a-share": "A股",
+    "cn": "A股",
+    "china": "A股",
+    "hk": "港股",
+    "hkg": "港股",
+    "hkex": "港股",
+    "hongkong": "港股",
+    "us": "美股",
+    "usa": "美股",
+    "nasdaq": "美股",
+    "nyse": "美股",
+    "de": "德股",
+    "ger": "德股",
+    "germany": "德股",
+    "xetra": "德股",
+    "ca": "加股",
+    "can": "加股",
+    "canada": "加股",
+    "au": "澳洲",
+    "aus": "澳洲",
+    "australia": "澳洲",
+    "asx": "澳洲",
+    "crypto": "加密",
+    "cryptocurrency": "加密",
+    "ipo": "新股",
+}
+
+
 def _clean_list_name(value) -> str | None:
     """单个归属列表名归一; None/NaN/±Inf/占位字符串返回 None.
 
     列表分支与逗号字符串分支必须同口径: 手写/第三方导出把 ``nan`` 写进
     watchlist 的 lists 字符串时, 这里若放过, 条目会归到名为 "nan" 的列表,
     ``--list 默认`` 与 UI 都永远匹配不到。
+    常见市场别名 (hk/us/cn/de/ca/au/crypto 等) 收敛到界面已有列表名。
     """
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
         return None
     s = str(value).strip()
     if s.lower() in ("nan", "inf", "-inf", "infinity", "-infinity", "none"):
         return None
-    return s or None
+    if not s:
+        return None
+    return _WATCH_LIST_ALIASES.get(s.casefold(), s)
 
 
 def parse_lists(v) -> list[str]:
-    """把逗号分隔字符串/列表解析为归属列表; 空则回退默认。"""
+    """把逗号分隔字符串/列表解析为归属列表; 别名归一并去重, 空则回退默认。"""
     if v is None or (isinstance(v, float) and v != v):  # NaN
         return ["默认"]
     if isinstance(v, list):
-        items = [
-            name for name in (_clean_list_name(x) for x in v) if name is not None
-        ]
+        cleaned = [_clean_list_name(x) for x in v]
     else:
-        items = [
-            name
-            for name in (
-                _clean_list_name(x)
-                for x in str(v).replace("，", ",").split(",")
-            )
-            if name is not None
+        cleaned = [
+            _clean_list_name(x)
+            for x in str(v).replace("，", ",").split(",")
         ]
+    items: list[str] = []
+    for name in cleaned:
+        if name is not None and name not in items:
+            items.append(name)
     return items or ["默认"]
 
 

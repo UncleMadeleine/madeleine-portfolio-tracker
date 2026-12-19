@@ -405,19 +405,27 @@ def test_parse_lists_string_sentinels_are_dropped():
     assert storage.parse_lists(["科技", None, float("nan"), "消费"]) == ["科技", "消费"]
 
 
-def test_parse_lists_normalizes_market_aliases():
-    """hk/us/cn 等市场别名收敛到现有列表名并去重, 不再裂出独立列表."""
-    assert storage.parse_lists("hk, US, cn, a股, 科技") == [
-        "港股",
-        "美股",
-        "A股",
-        "科技",
-    ]
-    assert storage.parse_lists(["HK", "港股", "hk", "Crypto", "crypto"]) == [
-        "港股",
-        "加密",
-    ]
-    assert storage.parse_lists("de,ca,au,ipo") == ["德股", "加股", "澳洲", "新股"]
+def test_market_lists_derived_from_symbol_code():
+    """市场类列表名按股票代码解析市场覆写, 不受手写错误值影响; 自定义列表保留."""
+    assert normalize_watch_entry(
+        {"symbol": "1075.HK", "lists": ["hk"]}
+    )["lists"] == ["港股"]
+    assert normalize_watch_entry(
+        {"symbol": "1075.HK", "lists": ["HK", "美股"]}
+    )["lists"] == ["港股"]
+    assert normalize_watch_entry(
+        {"symbol": "AAPL", "lists": ["us"]}
+    )["lists"] == ["美股"]
+    assert normalize_watch_entry(
+        {"symbol": "600519.SS", "lists": ["cn"]}
+    )["lists"] == ["A股"]
+    # 自定义列表名 (非市场 token) 原样保留, 多归属顺序不变
+    assert normalize_watch_entry(
+        {"symbol": "1075.HK", "lists": ["hk", "科技"]}
+    )["lists"] == ["港股", "科技"]
+    assert normalize_watch_entry(
+        {"symbol": "PCT.SI", "lists": ["新股"]}
+    )["lists"] == ["新股"]
 
 
 def test_watchlist_aliases_normalized_on_save_and_load(tmp_path):

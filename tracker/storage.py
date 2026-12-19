@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - 平台相关
 from . import webdav as _webdav
 from .paths import data_home
 from .source_order import CRYPTO_SOURCE_PREFERS as CRYPTO_SOURCES
-from .symbols import parse, type_for_symbol
+from .symbols import MARKET_META, Market, parse, type_for_symbol
 from .rules import metric_for_entry as rules_metric_for_entry
 from .util import as_bool as _as_bool
 from .util import atomic_write_bytes
@@ -470,38 +470,15 @@ def save_portfolio(data: dict, path: str | Path | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-# 常见市场/交易所代码别名 → 规范列表名 (大小写不敏感). 过去导入或手工写入
-# 可能把「港股」写成交易所后缀式 hk, 导致自选范围里多出同名不同标签的独立
-# 列表 (hk / 港股); 所有读写路径都经 parse_lists 归一, 别名不会再裂成新列表.
-_WATCH_LIST_ALIASES = {
-    "a股": "A股",
-    "ashare": "A股",
-    "a-share": "A股",
-    "cn": "A股",
-    "china": "A股",
-    "hk": "港股",
-    "hkg": "港股",
-    "hkex": "港股",
-    "hongkong": "港股",
-    "us": "美股",
-    "usa": "美股",
-    "nasdaq": "美股",
-    "nyse": "美股",
-    "de": "德股",
-    "ger": "德股",
-    "germany": "德股",
-    "xetra": "德股",
-    "ca": "加股",
-    "can": "加股",
-    "canada": "加股",
-    "au": "澳洲",
-    "aus": "澳洲",
-    "australia": "澳洲",
-    "asx": "澳洲",
-    "crypto": "加密",
-    "cryptocurrency": "加密",
-    "ipo": "新股",
-}
+# 市场枚举值 (hk/us/cn/...) + 官方市场标签 (港股/美股/...) 共同构成「市场类
+# 列表名」集合, 全部从 symbols 现有常量派生, 不维护额外别名表。手工把列表名
+# 写成交易所代码 (如 1075.HK 的 lists=["hk"]) 或写错成其他市场名时, 由该股票
+# 代码实际解析出的市场覆写为规范市场标签; 自定义主题列表 (科技/新股/监控...)
+# 不在此集合内, 原样保留。
+_MARKET_LIST_TOKENS: frozenset[str] = frozenset(
+    {m.value.casefold() for m in Market}
+    | {meta["label"].casefold() for meta in MARKET_META.values()}
+)
 
 
 def _clean_list_name(value) -> str | None:
@@ -510,20 +487,17 @@ def _clean_list_name(value) -> str | None:
     列表分支与逗号字符串分支必须同口径: 手写/第三方导出把 ``nan`` 写进
     watchlist 的 lists 字符串时, 这里若放过, 条目会归到名为 "nan" 的列表,
     ``--list 默认`` 与 UI 都永远匹配不到。
-    常见市场别名 (hk/us/cn/de/ca/au/crypto 等) 收敛到界面已有列表名。
     """
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
         return None
     s = str(value).strip()
     if s.lower() in ("nan", "inf", "-inf", "infinity", "-infinity", "none"):
         return None
-    if not s:
-        return None
-    return _WATCH_LIST_ALIASES.get(s.casefold(), s)
+    return s or None
 
 
 def parse_lists(v) -> list[str]:
-    """把逗号分隔字符串/列表解析为归属列表; 别名归一并去重, 空则回退默认。"""
+    """把逗号分隔字符串/列表解析为归属列表; 空则回退默认。"""
     if v is None or (isinstance(v, float) and v != v):  # NaN
         return ["默认"]
     if isinstance(v, list):
@@ -538,6 +512,23 @@ def parse_lists(v) -> list[str]:
         if name is not None and name not in items:
             items.append(name)
     return items or ["默认"]
+
+
+def _normalize_market_lists(
+    names: list[str], parsed_symbol
+) -> list[str]:
+    """市场类列表名以股票代码解析出的市场为准, 不看手写值是否写对.
+
+    例如 1075.HK 的 lists 写成 ["hk"] / ["美股"] / ["HK"] 都归一为 ["港股"];
+    自定义列表名 (科技/新股/澳洲/加密/监控...) 不属于市场类 token, 不受影响。
+    """
+    label = parsed_symbol.market_label
+    out: list[str] = []
+    for name in names:
+        fixed = label if name.casefold() in _MARKET_LIST_TOKENS else name
+        if fixed not in out:
+            out.append(fixed)
+    return out or ["默认"]
 
 
 def normalize_watch_entry(e: dict) -> dict:
@@ -556,10 +547,24 @@ def normalize_watch_entry(e: dict) -> dict:
     for old, new in (("upper", "upper_1"), ("lower", "lower_1")):
         if old in out:
             out.setdefault(new, out.pop(old))
+    # symbol 先解析: lists 里的市场类列表名需要按代码实际市场覆写 (见下)
+    sym = str(out.get("symbol") or "").strip()
+    parsed_symbol = None
+    if sym:
+        try:
+            parsed_symbol = parse(sym)
+            out["symbol"] = parsed_symbol.yahoo
+        except Exception:
+            pass
     # lists 可能是手写/第三方写入的逗号分隔字符串: 统一解析为列表,
     # 否则 dedupe/save 路径按字符迭代 ("科技" → ["科", "技"]) 或 append 崩溃。
+    # 同时把手写的市场类列表名 (hk/港股/美股/...) 按股票代码解析出的市场
+    # 统一覆写, 避免错误值在自选范围里裂出独立列表 (如 1075.HK 的 hk)。
     if "lists" in out:
-        out["lists"] = parse_lists(out.get("lists"))
+        names = parse_lists(out.get("lists"))
+        if parsed_symbol is not None:
+            names = _normalize_market_lists(names, parsed_symbol)
+        out["lists"] = names
     # 手写市值别名收敛: 保留数值, 去掉别名键 (mcap 为唯一形态)
     if "market_cap" in out and out.get("market_cap") not in (None, ""):
         out.setdefault("mcap", out.pop("market_cap"))
@@ -574,12 +579,6 @@ def normalize_watch_entry(e: dict) -> dict:
         out["metric"] = metric
     else:
         out.pop("metric", None)  # 缺省基准不落盘, 文件保持干净
-    sym = str(out.get("symbol") or "").strip()
-    if sym:
-        try:
-            out["symbol"] = parse(sym).yahoo
-        except Exception:
-            pass
     return _stamp_type(out)
 
 

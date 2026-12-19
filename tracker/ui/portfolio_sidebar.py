@@ -148,18 +148,20 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
             )
             st.caption("现有列表: " + "、".join(list_names(watch)))
             entries = watch.get("watchlist", [])
+            # mcap/pb 是数据源覆盖字段 (离线兜底), 不在 UI 暴露给用户手改:
+            # 估值/市值应由行情/基本面源提供, 手改容易过期并让阈值提醒失真。
+            # 文件里已有的覆盖键仍在保存时原样保留 (见下方 extra)。
             df_w = pd.DataFrame(
                 entries,
                 columns=[
                     "symbol",
+                    "name",
                     "lists",
                     "metric",
                     "upper_1",
                     "upper_2",
                     "lower_1",
                     "lower_2",
-                    "pb",
-                    "mcap",
                     "note",
                 ],
             )
@@ -169,7 +171,8 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                         ", ".join(v) if isinstance(v, list) else (str(v) if v else "")
                     )
                 )
-                # note 全缺失时 pandas 3 推成 float64, 与 TextColumn 编辑冲突
+                # name/note 全缺失时 pandas 3 推成 float64, 与 TextColumn 编辑冲突
+                df_w["name"] = df_w["name"].astype(str).replace("nan", "")
                 df_w["note"] = df_w["note"].astype(str).replace("nan", "")
             edited_w = st.data_editor(
                 df_w,
@@ -178,6 +181,9 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                 column_config={
                     "symbol": st.column_config.TextColumn(
                         "代码", help="Yahoo 规范代码"
+                    ),
+                    "name": st.column_config.TextColumn(
+                        "名称", help="显示名称; 留空则沿用行情返回的名称"
                     ),
                     "lists": st.column_config.TextColumn("所属列表 (逗号分隔)"),
                     "metric": st.column_config.SelectboxColumn(
@@ -192,16 +198,6 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                     "upper_2": st.column_config.NumberColumn("上限 II", format="%.2f"),
                     "lower_1": st.column_config.NumberColumn("下限 I", format="%.2f"),
                     "lower_2": st.column_config.NumberColumn("下限 II", format="%.2f"),
-                    "mcap": st.column_config.NumberColumn(
-                        "市值覆盖",
-                        format="%.0f",
-                        help="手写总市值 (当地货币), 覆盖行情/数据源取值; 仅 metric=mcap 时生效",
-                    ),
-                    "pb": st.column_config.NumberColumn(
-                        "每股净资产覆盖",
-                        format="%.4f",
-                        help="手写每股净资产 (BVPS), 覆盖行情/数据源取值; 仅 metric=pb 时生效",
-                    ),
                     "note": st.column_config.TextColumn("备注"),
                 },
             )
@@ -212,19 +208,19 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                 width="stretch",
                 key="save_watchlist",
             ):
-                # 编辑器只展示固定列: 保存时保留未展示的字段 (如手写的 name,
-                # 脚本/第三方追加的自定义键), 否则一次 UI 保存就会静默丢数据
-                # (日历页的名称叠加正是读取 name 字段)。
+                # 编辑器只展示固定列: 保存时保留未展示的字段 (如手写 pb/mcap
+                # 覆盖值, 脚本/第三方追加的自定义键), 否则一次 UI 保存就会
+                # 静默丢数据。name 是可见可编辑列, 不在此保留快照里, 否则清空
+                # 名称时会被旧值覆写。
                 editor_keys = {
                     "symbol",
+                    "name",
                     "lists",
                     "metric",
                     "upper_1",
                     "upper_2",
                     "lower_1",
                     "lower_2",
-                    "pb",
-                    "mcap",
                     "note",
                     "type",
                 }
@@ -275,15 +271,15 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                     e["lists"] = parse_lists(e.get("lists"))
                     e = {**extra.get(key, {}), **e}
                     # data_editor 清空单元格会产生 NaN; note 若是 NaN 会让
-                    # save_watchlist 的 allow_nan=False 直接抛 ValueError
+                    # save_watchlist 的 allow_nan=False 直接抛 ValueError;
+                    # name 清空时去掉键, 回退到行情返回名称。
                     for k in (
                         "metric",
                         "upper_1",
                         "upper_2",
                         "lower_1",
                         "lower_2",
-                        "pb",
-                        "mcap",
+                        "name",
                         "note",
                     ):
                         v = e.get(k)

@@ -45,6 +45,7 @@ _PRICE_ALIASES = {
     "JUPSOL": "SOL",
     "MSOL": "SOL",
     "BNSOL": "SOL",
+    "SSOL": "SOL",
 }
 
 

@@ -806,6 +806,23 @@ class TestSolanaWallet:
         assert by_symbol["USDC-USD"]["contract"] == self.USDC_MINT
         assert by_symbol["USDC-USD"]["source"] == "spl"
 
+    def test_import_solayer_ssol(self, monkeypatch):
+        """Solayer sSOL (mint sSo14...) 在 tokenlist 内, 导入识别为 SSOL-USD."""
+        mint = "sSo14endRuUbvQaJS3dq36Q829a3A6BEfoeeRGJywEh"
+        monkeypatch.setattr(
+            wallet_mod,
+            "_try_rpc_hosts",
+            self._fake_rpc(
+                token_accounts=[self._token_account(mint, str(int(3.5e9)), 9)],
+            ),
+        )
+        result = wallet_mod.import_wallet("solana", self.ADDR)
+        ssol = next(h for h in result["holdings"] if h["symbol"] == "SSOL-USD")
+        assert ssol["quantity"] == pytest.approx(3.5)
+        assert ssol["contract"] == mint
+        assert ssol["source"] == "spl"
+        assert not any("不在 tokenlist" in n for n in result["notes"])
+
     def test_multiple_token_accounts_same_mint_summed(self, monkeypatch):
         """同一 owner 的多个 token account 按 mint 累加."""
         monkeypatch.setattr(

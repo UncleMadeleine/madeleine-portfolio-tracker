@@ -147,6 +147,11 @@ _BUILTIN_TOKENLIST: dict[str, dict[str, dict[str, Any]]] = {
             "symbol": "JITOSOL",
             "decimals": 9,
         },
+        # Solayer SOL (sSOL): Solana 流动性质押代币, 9 位小数
+        "sSo14endRuUbvQaJS3dq36Q829a3A6BEfoeeRGJywEh": {
+            "symbol": "SSOL",
+            "decimals": 9,
+        },
         "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3": {"symbol": "PYTH", "decimals": 6},
         "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": {"symbol": "RAY", "decimals": 6},
         "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL": {"symbol": "JTO", "decimals": 9},

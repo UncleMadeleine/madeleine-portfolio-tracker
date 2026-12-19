@@ -70,6 +70,7 @@ class TestQuoteHelpers:
         assert wallet_nav._quote_symbol("btc") == "BTC-USD"
         assert wallet_nav._quote_symbol("WETH.e") == "ETH-USD"
         assert wallet_nav._quote_symbol("JITOSOL") == "SOL-USD"
+        assert wallet_nav._quote_symbol("SSOL") == "SOL-USD"
         assert wallet_nav._quote_symbol("BAD SYMBOL") is None
 
 

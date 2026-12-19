@@ -206,6 +206,16 @@ def test_binance_pair_mapping():
     assert crypto_mod.binance_pair(parse("ETH-BTC")) == "ETHBTC"
 
 
+def test_lst_proxy_quote_uses_sol_base():
+    """sSOL 等流动性质押代币无独立行情时按 SOL 代理取价."""
+    p = parse("SSOL-USD")
+    assert crypto_mod._price_base(p) == "SOL"
+    assert crypto_mod.binance_pair(p) == "SOLUSDT"
+    assert crypto_mod.gate_pair(p) == "SOL_USDT"
+    assert crypto_mod._yahoo_crypto_symbol(p) == "SOL-USD"
+    assert crypto_mod._hl_coin(p) == "SOL"
+
+
 def test_binance_spot_batch_single_request(monkeypatch):
     """多个币对一次 ticker/24hr 请求预热缓存, 后续逐代码不再发网络."""
     rows = [

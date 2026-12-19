@@ -72,14 +72,33 @@ def _hl_post(payload: dict):
     return r.json()
 
 
-def _hl_coin(p: ParsedSymbol) -> str:
-    """BTC-USD → HL 永续币种名; 非法代码或 HL 不该接管的计价货币抛 ValueError."""
-    base, _, quote = p.yahoo.rpartition("-")
+# 流动性质押/包装代币没有独立主流交易所行情时, 用底层主币价格代理 (与
+# wallet_nav._PRICE_ALIASES 同口径): 1 枚 LST 按约 1 枚底层币估值, 好过
+# 导入后每轮报行情缺失.
+_PRICE_PROXY_BASES = {
+    "JITOSOL": "SOL",
+    "JUPSOL": "SOL",
+    "MSOL": "SOL",
+    "BNSOL": "SOL",
+    "SSOL": "SOL",
+}
+
+
+def _price_base(p: ParsedSymbol) -> str:
+    """取计价主币 (流动性质押代币代理到底层币), 无 base 抛 ValueError."""
+    base, _, _ = p.yahoo.rpartition("-")
     if not base:
         raise ValueError(f"{p.yahoo}: 无效代码")
+    upper = base.upper()
+    return _PRICE_PROXY_BASES.get(upper, upper)
+
+
+def _hl_coin(p: ParsedSymbol) -> str:
+    """BTC-USD → HL 永续币种名; 非法代码或 HL 不该接管的计价货币抛 ValueError."""
+    _, _, quote = p.yahoo.rpartition("-")
     if not _hl_usd_quote(quote):
         raise ValueError(f"{p.yahoo}: 计价货币 {quote} 非 USD 系, 不适用 Hyperliquid")
-    return base.upper()
+    return _price_base(p)
 
 
 def _hl_quote(p: ParsedSymbol) -> Quote:
@@ -153,10 +172,8 @@ _PAIR_QUOTE_ALIASES = {"USD": "USDT", "USDT": "USDT", "USDC": "USDC", "BUSD": "B
 
 def _pair_parts(p: ParsedSymbol) -> tuple[str, str]:
     """BTC-USD → (BASE, QUOTE) 大写形态 (USD 统一映射为 USDT)."""
-    base, _, quote = p.yahoo.rpartition("-")
-    if not base:
-        raise ValueError(f"无效加密货币代码: {p.yahoo}")
-    return base.upper(), _PAIR_QUOTE_ALIASES.get(quote.upper(), quote.upper())
+    _, _, quote = p.yahoo.rpartition("-")
+    return _price_base(p), _PAIR_QUOTE_ALIASES.get(quote.upper(), quote.upper())
 
 
 def binance_pair(p: ParsedSymbol) -> str:
@@ -342,10 +359,15 @@ def _yahoo_crypto_symbol(p: ParsedSymbol) -> str:
 
     Yahoo v7 只有 BTC-USD, 没有 BTC-USDT; 直接查后者的结果是空报价。
     估值口径本就把 USDT/USDC 等当 USD, 换符号不改变币种语义。
+    流动性质押代币 (如 SSOL) 无独立 Yahoo 行情时按底层 SOL-USD 代理。
     """
     base, sep, quote = p.yahoo.partition("-")
-    if sep and quote and quote != "USD" and valuation_currency(quote) == "USD":
-        return f"{base}-USD"
+    target_base = _price_base(p) if base else base
+    if sep and quote and (
+        target_base != base.upper()
+        or (quote != "USD" and valuation_currency(quote) == "USD")
+    ):
+        return f"{target_base}-USD"
     return p.yahoo
 
 

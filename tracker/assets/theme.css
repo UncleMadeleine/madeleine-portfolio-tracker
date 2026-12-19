@@ -383,6 +383,18 @@ h1, h2, h3, h4 {
 }
 [data-testid="stDataFrame"] [data-testid="stElementToolbar"] { border-radius: 8px; }
 
+/* 单元格编辑浮层 (Glide overlay editor): 默认宽度跟随单元格最小宽 + 单行输入框
+   固有宽度, 长备注/名称点开后只显示前一段. 让输入框按内容宽度自适应, 浮层
+   扩展至可视区宽度 (桌面最多 400px), 点开即可看到完整文本. */
+.gdg-d19meir1 { max-width: min(400px, calc(100vw - 12px)) !important; }
+.gdg-d19meir1 .gdg-clip-region input.gdg-input {
+  field-sizing: content;
+  width: auto !important;
+  min-width: 100%;
+  max-width: calc(min(400px, 100vw - 12px) - 17px);
+  box-sizing: border-box;
+}
+
 /* ---------- 提示条 / 折叠面板 ---------- */
 [data-testid="stAlert"] {
   border-radius: 12px;

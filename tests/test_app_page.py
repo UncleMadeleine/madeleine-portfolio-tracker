@@ -780,6 +780,17 @@ def test_theme_wide_datagrid_uses_outer_scroll():
     assert "reset(" in js
 
 
+def test_theme_data_editor_overlay_expands_for_long_text():
+    """点击单元格的编辑浮层按文本内容加宽, 长备注不再被单元格宽度裁切."""
+    from tracker.ui import theme
+
+    css = theme._CSS
+    assert ".gdg-d19meir1" in css
+    assert "field-sizing: content" in css
+    assert "input.gdg-input" in css
+    assert "max-width: min(400px, calc(100vw - 12px))" in css
+
+
 def test_theme_css_has_no_raw_lt():
     """CSS 里出现 "<" 会让 st.html 的 DOMPurify 丢弃整个 style 标签.
 

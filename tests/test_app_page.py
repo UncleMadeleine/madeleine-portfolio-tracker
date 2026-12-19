@@ -754,6 +754,16 @@ def test_theme_trackpad_guard_blocks_history_swipe():
     assert "stSidebarCollapseButton" in js
 
 
+def test_clear_quote_caches_also_clears_negative_cache():
+    """导入/删除后清行情缓存必须同步清负缓存, 避免新代码首屏被旧失败挡住."""
+    from tracker.providers import orchestration
+
+    orchestration.neg_mark("JITOSOL-USD")
+    assert orchestration.neg_cached("JITOSOL-USD")
+    portfolio_data._clear_quote_caches()
+    assert not orchestration.neg_cached("JITOSOL-USD")
+
+
 def test_theme_wide_datagrid_uses_outer_scroll():
     """宽表统一改为外层原生横向滚动, 避免 Glide 内部滚动时表头/内容错位."""
     from tracker.ui import theme

@@ -412,9 +412,20 @@ def _plan_needs_periodic_refresh(plan: dict) -> bool:
 
 
 def _clear_quote_caches(*, fx: bool = True) -> None:
-    """清行情缓存; 汇率只在持仓/自选结构影响本币换算时一起清."""
+    """清行情缓存; 汇率只在持仓/自选结构影响本币换算时一起清.
+
+    同时清进程级负缓存: 导入/删除后常紧接着重取新代码 (如新识别的
+    JITOSOL-USD / SSOL-USD), 旧失败记录若留 5 分钟会把首屏行情挡掉,
+    页面便显示「行情缺失」.
+    """
     cached_quotes.clear()
     if fx:
         cached_fx.clear()
+    try:
+        from tracker.providers.orchestration import neg_clear_all
+
+        neg_clear_all()
+    except Exception:  # noqa: BLE001 - 负缓存清理失败不影响导入结果
+        pass
 
 

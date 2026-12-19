@@ -201,10 +201,11 @@ def _fetch_lp_month_events(
     row = None if refresh else cache_mod.get_calendar_row(key)
     if row is not None:
         age = _age_of(row["fetched_at"])
-        if age <= CAL_TTL or (stale_ok and age <= CAL_STALE_TTL):
+        eff_ttl = cache_mod.effective_ttl(f"calendar:{key}", CAL_TTL)
+        if age <= eff_ttl or (stale_ok and age <= CAL_STALE_TTL):
             if stats is not None:
                 stats["used"] = True
-                if age > CAL_TTL:
+                if age > eff_ttl:
                     stats["stale"] = True
                     stats["stale_age"] = max(
                         float(stats.get("stale_age") or 0.0), age

@@ -247,6 +247,43 @@ def cache_age(symbols=(), fx=None) -> float:
     return worst
 
 
+def _cache_due(symbols=(), fx=None, *, period: float) -> bool:
+    """是否有代码/汇率已到（按缓存键抖动后的）刷新阈值.
+
+    与 ``cache_age`` 的区别: 不是等最旧年龄达到名义周期 (那时所有 jitter 后
+    的条目都已过期, 仍会整批集中回源), 而是逐个 key 对比抖动后的有效 TTL。
+    任一 key 到期即启动一轮刷新; 取数链内部仍只对已过期子集回源。
+    """
+    from .. import cache as cache_mod
+    from ..symbols import valuation_currency
+
+    symbols = tuple(dict.fromkeys(symbols))
+    if symbols:
+        hits, ages = cache_mod.get_cached_with_age(list(symbols), ttl=10**9)
+        if len(hits) < len(symbols):
+            return True
+        for s in symbols:
+            if ages.get(s, float("inf")) >= cache_mod.effective_ttl(
+                f"quotes:{s}", period
+            ):
+                return True
+    if fx:
+        base, currencies, _use_ibkr = fx
+        need = [c for c in currencies if c != base]
+        if need:
+            rates, f_ages = cache_mod.get_fx_cached(base, need, ttl=10**9)
+            if len(rates) < len(need):
+                return True
+            base_norm = valuation_currency(str(base or "").strip().upper())
+            for c in need:
+                if f_ages.get(c, float("inf")) >= cache_mod.effective_ttl(
+                    f"fx:{base_norm}:{valuation_currency(str(c).strip().upper())}",
+                    period,
+                ):
+                    return True
+    return False
+
+
 def _symbols_from_rows(rows) -> list[str]:
     """持仓/自选行 → 规范 Yahoo 代码 (去重保序; 无法识别的静默跳过)."""
     out: list[str] = []
@@ -354,8 +391,9 @@ def background_refresher_loop(plan_fn=None) -> None:
             q_args = plan.get("quotes") or ()
             symbols = q_args[0] if q_args else ()
             period = refresh_period(len(symbols))
-            # 年龄判定与页面看门狗同口径: 页面刚刷新的数据这里会跳过
-            if cache_age(symbols, plan.get("fx")) < period:
+            # 按 key 抖动后的有效期判定: 页面刚刷新的数据这里会跳过, 到期
+            # 只回源该子集, 避免所有代码在同一时刻集中过期回源被限流。
+            if not _cache_due(symbols, plan.get("fx"), period=period):
                 continue
             start_refresh(refresh_key(plan), plan)
         except Exception:  # noqa: BLE001 - 保温失败不影响服务

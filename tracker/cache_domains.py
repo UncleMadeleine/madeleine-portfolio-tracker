@@ -58,6 +58,7 @@ def get_ohlc_cached(
         "symbol=? AND months=?",
         (symbol, int(months)),
         ttl,
+        jitter_key=f"ohlc:{symbol}:{int(months)}",
     )
     if payload is None:
         return None
@@ -126,11 +127,15 @@ def get_fundamentals_meta(
     for chunk in _cache._chunks(unique):
         rows = _cache._read_all(
             f"SELECT symbol, book_value, market_cap, "
-            f"book_value_checked, market_cap_checked FROM fundamentals "
+            f"book_value_checked, market_cap_checked, fetched_at FROM fundamentals "
             f"WHERE symbol IN ({','.join('?' * len(chunk))}) AND fetched_at > ?",
             [*chunk, now - ttl],
         )
-        for sym, bv, mc, bv_checked, mc_checked in rows:
+        for sym, bv, mc, bv_checked, mc_checked, fetched_at in rows:
+            # SQL 先按名义 TTL 粗筛, 这里再按缓存键抖动后的 TTL 精确判定
+            eff_ttl = _cache.effective_ttl(f"fundamentals:{sym}", ttl)
+            if fetched_at is None or float(fetched_at) <= now - eff_ttl:
+                continue
             out[sym] = {
                 "book_value": _positive(bv),
                 "market_cap": _positive(mc),
@@ -280,6 +285,9 @@ def get_cached_with_age(
             [*chunk, now - ttl],
         )
         for sym, name, price, prev, chg, ccy, bv, mc, pe_dyn, src, fetched_at in rows:
+            eff_ttl = _cache.effective_ttl(f"quotes:{sym}", ttl)
+            if fetched_at is None or float(fetched_at) <= now - eff_ttl:
+                continue
             if price is not None and math.isfinite(price) and price > 0:
                 quote_ccy = _normalize_quote_currency(sym, ccy)
                 if quote_ccy is None:
@@ -421,6 +429,9 @@ def get_fx_cached(
         )
         for ccy, rate, fetched_at in rows:
             if rate is None or not math.isfinite(rate) or rate <= 0:
+                continue
+            eff_ttl = _cache.effective_ttl(f"fx:{base_norm}:{ccy}", ttl)
+            if fetched_at is None or float(fetched_at) <= now - eff_ttl:
                 continue
             db_rates[ccy] = float(rate)
             db_ages[ccy] = max(0.0, now - float(fetched_at or now))
@@ -1115,7 +1126,9 @@ def get_series_cached(key: str, ttl: int) -> pd.DataFrame | None:
 
     与 OHLC 缓存同构: 整段 JSON 载荷按 key 覆盖, TTL 过期重取。
     """
-    payload = _cache._read_payload("series_cache", "key=?", (key,), ttl)
+    payload = _cache._read_payload(
+        "series_cache", "key=?", (key,), ttl, jitter_key=f"series:{key}"
+    )
     if payload is None:
         return None
     try:
@@ -1148,7 +1161,9 @@ def get_json_cached(key: str, ttl: float):
     快照属低频数据 (估值/财报 6h), 与行情/序列缓存共库但独立表;
     读失败按无缓存处理, 不影响上层重新取数。
     """
-    payload = _cache._read_payload("json_cache", "key=?", (key,), ttl)
+    payload = _cache._read_payload(
+        "json_cache", "key=?", (key,), ttl, jitter_key=f"json:{key}"
+    )
     if payload is None:
         return None
     try:

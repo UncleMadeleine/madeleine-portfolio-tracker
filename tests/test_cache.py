@@ -1,5 +1,6 @@
 """缓存模块测试: 隔离的临时 DB, 不污染真实缓存."""
 
+import os
 import sqlite3
 import time
 
@@ -166,6 +167,143 @@ class TestCache:
     def test_invalid_symbol_in_get_cached(self):
         hits = get_cached(["AAPL", "NOT_FOUND"])
         assert "NOT_FOUND" not in hits
+
+
+class TestTtlJitter:
+    """缓存 TTL 按 key 确定性抖动: 避免同批条目集中过期集中回源触发限流."""
+
+    def test_effective_ttl_bounded_deterministic_and_spread(self):
+        ttl = cache_mod.CACHE_TTL
+        ratio = cache_mod.CACHE_TTL_JITTER_RATIO
+        vals = [
+            cache_mod.effective_ttl(f"quotes:S{i:04d}", ttl) for i in range(200)
+        ]
+        assert all(ttl * (1 - ratio) <= v <= ttl for v in vals)
+        # 真正打散: 多个 key 的过期时刻分布在一个窗口内, 而不是同一个值
+        assert len(set(vals)) > 100
+        assert max(vals) - min(vals) > ttl * ratio * 0.5
+        # 同一 key 稳定 (两次读盘判定一致)
+        assert cache_mod.effective_ttl("quotes:AAPL", ttl) == (
+            cache_mod.effective_ttl("quotes:AAPL", ttl)
+        )
+        # 非正 TTL (如 ttl=-1 强制 miss) 原样返回, 不改变既有语义
+        assert cache_mod.effective_ttl("quotes:AAPL", -1) == -1
+        assert cache_mod.effective_ttl("quotes:AAPL", 0) == 0
+
+    def test_effective_ttl_stable_across_processes(self):
+        """不能用内置 hash(): 不同 PYTHONHASHSEED 进程必须得到同一过期时刻."""
+        import subprocess
+        import sys
+
+        code = (
+            "from tracker.cache import effective_ttl; "
+            "print(repr(effective_ttl('quotes:AAPL', 300)))"
+        )
+        outs = []
+        for seed in ("1", "2"):
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            outs.append(proc.stdout.strip())
+        assert outs[0] == outs[1]
+        assert outs[0] == repr(cache_mod.effective_ttl("quotes:AAPL", 300))
+
+    def test_effective_ttl_zero_ratio_disables_jitter(self, monkeypatch):
+        monkeypatch.setattr(cache_mod, "CACHE_TTL_JITTER_RATIO", 0.0)
+        assert cache_mod.effective_ttl("quotes:AAPL", 300) == 300
+
+    @staticmethod
+    def _middle_age(effs: dict[str, float]) -> float:
+        """取过期时刻分布最大间隙的中点, 让测试断言远离边界抖动."""
+        uniq = sorted(set(effs.values()))
+        assert len(uniq) > 1, "抖动未生效: 所有 key 过期时刻完全相同"
+        gap_i = max(
+            range(len(uniq) - 1), key=lambda i: uniq[i + 1] - uniq[i]
+        )
+        return (uniq[gap_i] + uniq[gap_i + 1]) / 2
+
+    def test_quotes_expire_spread_across_symbols(self):
+        symbols = [f"S{i:02d}" for i in range(30)]
+        cache_mod.set_cached(
+            {s: Quote(s, s, 10.0, None, None, "USD") for s in symbols}
+        )
+        ttl = cache_mod.CACHE_TTL
+        effs = {
+            s: cache_mod.effective_ttl(f"quotes:{s}", ttl) for s in symbols
+        }
+        age = self._middle_age(effs)
+        with cache_mod._connection() as con:
+            con.execute("UPDATE quotes SET fetched_at=?", (time.time() - age,))
+            con.commit()
+        expected = {s for s, e in effs.items() if e > age}
+        assert expected and expected != set(symbols)
+        assert set(cache_mod.get_cached(symbols, ttl=ttl)) == expected
+        hits, _ages = cache_mod.get_cached_with_age(symbols, ttl=ttl)
+        assert set(hits) == expected
+
+    def test_fundamentals_and_fx_expire_spread(self):
+        symbols = [f"F{i:02d}" for i in range(30)]
+        for s in symbols:
+            cache_mod.set_fundamental_cached(s, 1.0)
+        f_effs = {
+            s: cache_mod.effective_ttl(f"fundamentals:{s}", 3600)
+            for s in symbols
+        }
+        f_age = self._middle_age(f_effs)
+        with cache_mod._connection() as con:
+            con.execute(
+                "UPDATE fundamentals SET fetched_at=?", (time.time() - f_age,)
+            )
+            con.commit()
+        got = cache_mod.get_fundamentals_cached(symbols, ttl=3600)
+        assert set(got) == {s for s, e in f_effs.items() if e > f_age}
+
+        ccys = [f"{a}{b}C" for a in "ABCD" for b in "EFG"]  # 12 个合法形态币种
+        cache_mod.set_fx_cached("USD", {c: 1.5 for c in ccys})
+        fx_effs = {
+            c: cache_mod.effective_ttl(f"fx:USD:{c}", 300) for c in ccys
+        }
+        fx_age = self._middle_age(fx_effs)
+        with cache_mod._connection() as con:
+            con.execute(
+                "UPDATE fx_rates SET fetched_at=?", (time.time() - fx_age,)
+            )
+            con.commit()
+        rates, _ages = cache_mod.get_fx_cached("USD", ccys, ttl=300)
+        assert set(rates) == {c for c, e in fx_effs.items() if e > fx_age}
+
+    def test_payload_tables_expire_spread(self):
+        ttl = 300
+        df = pd.DataFrame({"date": ["2026-01-01"], "close": [1.0]})
+        keys = [f"k:{i:02d}" for i in range(20)]
+        for k in keys:
+            cache_mod.set_series_cached(k, df)
+            cache_mod.set_json_cached(k, {"v": 1})
+        effs = {k: cache_mod.effective_ttl(f"series:{k}", ttl) for k in keys}
+        json_effs = {
+            k: cache_mod.effective_ttl(f"json:{k}", ttl) for k in keys
+        }
+        age = self._middle_age(effs)
+        with cache_mod._connection() as con:
+            con.execute(
+                "UPDATE series_cache SET fetched_at=?", (time.time() - age,)
+            )
+            con.execute(
+                "UPDATE json_cache SET fetched_at=?",
+                (time.time() - self._middle_age(json_effs),),
+            )
+            con.commit()
+        for k, eff in effs.items():
+            got = cache_mod.get_series_cached(k, ttl=ttl)
+            assert (got is not None) == (eff > age)
+        json_age = self._middle_age(json_effs)
+        for k, eff in json_effs.items():
+            got = cache_mod.get_json_cached(k, ttl=ttl)
+            assert (got is not None) == (eff > json_age)
 
 
 class TestCacheCoalesce:

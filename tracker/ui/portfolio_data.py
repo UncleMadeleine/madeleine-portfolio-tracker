@@ -14,6 +14,7 @@ from tracker import cache as cache_mod
 from tracker import prices
 from tracker.fx import get_fx_rates
 from tracker.services import warm as warm_mod
+from tracker.symbols import valuation_currency
 
 from .portfolio_format import _local_quote_errors, _norm_sym
 from .progress import FetchProgress
@@ -97,6 +98,8 @@ def _plan() -> dict:
             "seen": 0.0,
             "q_age": 0.0,
             "f_age": 0.0,
+            "q_due_in": None,
+            "f_due_in": None,
             "checked_at": 0.0,
         },
     )
@@ -205,13 +208,27 @@ def _load_quotes_cached(
     # 参数始终记录 (周期保温要用), 只有陈旧/缺失才置脏
     plan = _plan()
     plan["quotes"] = args
+    plan["q_due_in"] = None
     # 最旧条目年龄; 有代码缺缓存 → inf (视为必须刷)
     plan["q_age"] = (
         float("inf")
         if len(hits) < len(fetchable)
         else (max(ages.values()) if ages else 0.0)
     )
-    stale = [s for s in fetchable if ages.get(s, float("inf")) > QUOTE_FRESH_TTL]
+    if fetchable and len(hits) == len(fetchable):
+        # 按 key 抖动后的最近到期倒计时: 到期即保温刷新, 但 get_quotes 只回源
+        # 已过期的子集, 避免整批同时过期集中打数据源。
+        period = _refresh_period(len(fetchable))
+        plan["q_due_in"] = min(
+            cache_mod.effective_ttl(f"quotes:{s}", period) - ages[s]
+            for s in fetchable
+        )
+    stale = [
+        s
+        for s in fetchable
+        if ages.get(s, float("inf"))
+        > cache_mod.effective_ttl(f"quotes:{s}", QUOTE_FRESH_TTL)
+    ]
     if not stale:
         return hits, errors, []
     if not hits:
@@ -304,6 +321,7 @@ def _load_fx(
     # 参数始终记录 (周期保温要用), 只有陈旧/缺失才置脏
     plan = _plan()
     plan["fx"] = f_args
+    plan["f_due_in"] = None
     if not need:
         plan["f_age"] = 0.0
         return ({base: 1.0} if currencies else {}), []
@@ -312,7 +330,27 @@ def _load_fx(
     plan["f_age"] = (
         float("inf") if missing else (max(ages.values()) if ages else 0.0)
     )
-    stale = [c for c in need if ages.get(c, float("inf")) > QUOTE_FRESH_TTL]
+    if not missing:
+        period = _refresh_period(_plan_symbol_count(plan))
+        base_norm = valuation_currency(str(base or "").strip().upper())
+        plan["f_due_in"] = min(
+            cache_mod.effective_ttl(
+                f"fx:{base_norm}:{valuation_currency(str(c).strip().upper())}",
+                period,
+            )
+            - ages[c]
+            for c in need
+        )
+    base_norm = valuation_currency(str(base or "").strip().upper())
+    stale = [
+        c
+        for c in need
+        if ages.get(c, float("inf"))
+        > cache_mod.effective_ttl(
+            f"fx:{base_norm}:{valuation_currency(str(c).strip().upper())}",
+            QUOTE_FRESH_TTL,
+        )
+    ]
     if not stale:
         return ({**hits, base: 1.0}), missing
     if not hits:
@@ -405,10 +443,29 @@ def _plan_has_missing(plan: dict) -> bool:
 
 
 def _plan_needs_periodic_refresh(plan: dict) -> bool:
-    """周期保温是否到点 (无持仓/自选、数据仍年轻都返回 False)."""
+    """周期保温是否到点 (无持仓/自选、数据仍年轻都返回 False).
+
+    优先用 loader 算好的 ``q_due_in`` / ``f_due_in`` (按缓存键抖动后的最近
+    到期倒计时, 保证不同代码的过期时刻被错开); 旧计划没有该字段时退回
+    「最旧年龄 vs 刷新周期」口径。
+    """
     if not (plan.get("quotes") or plan.get("fx")):
         return False
-    return _plan_data_age(plan) >= _refresh_period(_plan_symbol_count(plan))
+    period = _refresh_period(_plan_symbol_count(plan))
+    elapsed = max(0.0, time.time() - (plan.get("checked_at") or 0.0))
+
+    def _slot_due(due_field: str, age_field: str) -> bool:
+        due_in = plan.get(due_field)
+        if due_in is not None:
+            return float(due_in) <= elapsed
+        age = plan.get(age_field) or 0.0
+        if age == float("inf"):
+            return True
+        return age + elapsed >= period
+
+    if plan.get("quotes") and _slot_due("q_due_in", "q_age"):
+        return True
+    return bool(plan.get("fx") and _slot_due("f_due_in", "f_age"))
 
 
 def _clear_quote_caches(*, fx: bool = True) -> None:

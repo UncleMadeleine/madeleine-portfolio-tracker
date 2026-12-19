@@ -46,12 +46,17 @@ _neg_lock = Lock()
 _FALLBACK_WORKERS = 8  # 逐代码源链回退并发数
 
 
+def _neg_ttl(yahoo: str) -> float:
+    """单个失败代码的负缓存 TTL (按代码抖动, 避免集中重试再次打满源链)."""
+    return cache_mod.effective_ttl(f"neg:{yahoo}", _NEG_TTL)
+
+
 def neg_cached(yahoo: str) -> bool:
     """代码是否处于负缓存 TTL 内 (get_quote 单代码路径共用)."""
     now = time.time()
     with _neg_lock:
         ts = _neg_cache.get(yahoo)
-    return ts is not None and now - ts < _NEG_TTL
+    return ts is not None and now - ts < _neg_ttl(yahoo)
 
 
 def neg_mark(yahoo: str) -> None:
@@ -70,7 +75,9 @@ def neg_stats() -> dict:
     """负缓存快照: 有效条数 + TTL (doctor / 数据健康页展示用)."""
     now = time.time()
     with _neg_lock:
-        active = sum(1 for ts in _neg_cache.values() if now - ts < _NEG_TTL)
+        active = sum(
+            1 for sym, ts in _neg_cache.items() if now - ts < _neg_ttl(sym)
+        )
         total = len(_neg_cache)
     return {"active": active, "total": total, "ttl_seconds": int(_NEG_TTL)}
 
@@ -93,10 +100,12 @@ def _neg_filtered(
     now = time.time()
     out: list[ParsedSymbol] = []
     with _neg_lock:
-        expired = [k for k, ts in _neg_cache.items() if now - ts >= _NEG_TTL]
+        expired = [
+            k for k, ts in _neg_cache.items() if now - ts >= _neg_ttl(k)
+        ]
         for k in expired:
             _neg_cache.pop(k, None)
-        hit = {k for k, ts in _neg_cache.items() if now - ts < _NEG_TTL}
+        hit = {k for k, ts in _neg_cache.items() if now - ts < _neg_ttl(k)}
     for p in plist:
         if p.yahoo in hit:
             errors[p.yahoo] = "近期全部数据源失败 (负缓存), 稍后自动重试"

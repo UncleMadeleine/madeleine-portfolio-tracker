@@ -110,7 +110,8 @@ def _fetch_global_one(symbol: str, refresh: bool, cached_row=_UNSET) -> list[dic
         row = cached_row
     if row is not None:
         evs, ttl = row["events"], (CAL_TTL if row["events"] else CAL_NEG_TTL)
-        if not _age_exceeded(row["fetched_at"], ttl):
+        eff_ttl = cache_mod.effective_ttl(f"calendar:g:{symbol}", ttl)
+        if not _age_exceeded(row["fetched_at"], eff_ttl):
             return evs
     _yf_rate_limit()
     evs = _yf_calendar_rows(symbol)
@@ -152,10 +153,11 @@ def _fetch_global_events(
         if row is not None:
             evs = row["events"]
             ttl = CAL_TTL if evs else CAL_NEG_TTL
+            eff_ttl = cache_mod.effective_ttl(f"calendar:g:{s}", ttl)
             age = _age_of(row["fetched_at"])
-            usable = age <= ttl or (stale_ok and age <= CAL_STALE_TTL)
+            usable = age <= eff_ttl or (stale_ok and age <= CAL_STALE_TTL)
             if usable:
-                if age > ttl:
+                if age > eff_ttl:
                     stats["stale"] += 1
                     stale_age = max(stale_age, age)
                 # 窗口过滤也放在单票保护内: 脏缓存 (NaT/非 dict 行) 只拖丢

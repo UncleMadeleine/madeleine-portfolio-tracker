@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
 import os
 import sqlite3
 import time
@@ -47,6 +49,11 @@ CALENDAR_TTL = 21600  # 秒 (6 小时)
 # 落盘后首屏秒取, 后台再刷新。
 FX_FRESH_TTL = CACHE_TTL  # 300s
 FX_STALE_TTL = STALE_TTL  # 1800s
+
+# TTL 抖动比例: 同批写入的行情/汇率/基本面/日历等 fetched_at 几乎相同, 固定
+# TTL 会让它们在同一时刻集中过期、集中回源, 触发数据源限流。按缓存键确定性
+# 缩短 0~10% TTL (见 effective_ttl), 把过期时刻打散到这个窗口内。
+CACHE_TTL_JITTER_RATIO = 0.10
 
 _lock = Lock()
 # 建库/建表只做一次: 原先每次 get_*/set_* 都 connect + CREATE TABLE + 4 次
@@ -357,20 +364,57 @@ def _read_one(sql: str, params):
     return rows[0] if rows else None
 
 
+def effective_ttl(key: str, ttl: float) -> float:
+    """按缓存键稳定缩短 TTL, 打散同批缓存的过期时刻防集中回源限流.
+
+    同一批拉取写入的条目 fetched_at 几乎一致, 若共用固定 TTL 会同时失效;
+    这里用 blake2b(key) 把每个条目映射到 [0, 1), 返回
+    ``ttl * (1 - ratio * frac)`` (ratio=CACHE_TTL_JITTER_RATIO)。必须用
+    稳定摘要而非内置 hash(): 后者受 PYTHONHASHSEED 影响, UI/CLI/保温线程
+    对同一条缓存会算出不同的过期时刻。
+
+    只缩短不延长, 保证 TTL 仍是上限 (陈旧期/负缓存边界语义不变); 非正 TTL
+    (如 ``ttl=-1`` 强制 miss) 或无抖动比例时原样返回。
+    """
+    try:
+        base = float(ttl)
+    except (TypeError, ValueError):
+        return ttl
+    if not math.isfinite(base) or base <= 0:
+        return ttl
+    try:
+        ratio = float(CACHE_TTL_JITTER_RATIO)
+    except (TypeError, ValueError):
+        return ttl
+    if not math.isfinite(ratio) or ratio <= 0:
+        return ttl
+    ratio = min(ratio, 1.0)
+    digest = hashlib.blake2b(str(key).encode("utf-8"), digest_size=8).digest()
+    frac = int.from_bytes(digest, "big") / float(1 << 64)
+    return base * (1.0 - ratio * frac)
+
+
 def _read_payload(
-    table: str, where: str, params, ttl: float | None = None
+    table: str,
+    where: str,
+    params,
+    ttl: float | None = None,
+    *,
+    jitter_key: str | None = None,
 ) -> str | None:
     """读取单表 payload; ttl 为 None 时不套 fetched_at 条件.
 
     table/where 均为模块内常量, 不接收外部输入; 统一走 _read_one 保持
-    「锁竞争视为无缓存」与测试 monkeypatch 点不变。
+    「锁竞争视为无缓存」与测试 monkeypatch 点不变。jitter_key 为该缓存的
+    逻辑键, 传入后按 effective_ttl 确定性缩短 TTL (按 key 打散过期时刻)。
     """
     _ensure_db()
     sql = f"SELECT payload FROM {table} WHERE {where}"
     values = list(params)
     if ttl is not None:
+        eff_ttl = effective_ttl(jitter_key, ttl) if jitter_key else ttl
         sql += " AND fetched_at > ?"
-        values.append(time.time() - ttl)
+        values.append(time.time() - eff_ttl)
     row = _read_one(sql, values)
     return row[0] if row else None
 

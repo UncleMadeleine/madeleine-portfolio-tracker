@@ -81,8 +81,9 @@ def _fetch_cn_cached(
     row = None if refresh else cache_mod.get_calendar_row(key)
     if row is not None:
         age = _age_of(row["fetched_at"])
-        if age <= CAL_TTL or (stale_ok and age <= CAL_STALE_TTL):
-            meta.update(stale=age > CAL_TTL, stale_age=age, used=True)
+        eff_ttl = cache_mod.effective_ttl(f"calendar:{key}", CAL_TTL)
+        if age <= eff_ttl or (stale_ok and age <= CAL_STALE_TTL):
+            meta.update(stale=age > eff_ttl, stale_age=age, used=True)
             if reporter is not None:
                 reporter.step(step_label)
             return row["events"], None, meta

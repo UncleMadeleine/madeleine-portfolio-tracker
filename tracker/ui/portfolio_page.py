@@ -74,8 +74,8 @@ from .portfolio_format import (
 )
 from tracker.services.watchlist import (
     build_watchlist_view,
-    entries_for,
-    list_names,
+    entries_for_market,
+    market_names,
     merge_entries,
     sort_watchlist,
     triggered_entries,
@@ -636,13 +636,14 @@ def render_portfolio_page() -> None:
         )
     )
 
-    # 自选范围前置到取数之前: 行情只拉「持仓 + 当前范围自选」。自选 600+ 时
-    # 全量冷启动既慢又会把 Yahoo 打到限流 (IP 级, 连累 K线页); 选具体列表
-    # 只拉该列表。行情磁盘缓存按 symbols 元组命中, 5 分钟内切回原范围秒回。
-    scope_names = ["全部"] + list_names(watch)
+    # 市场分组前置到取数之前: 行情只拉「持仓 + 当前市场自选」。自选 600+ 时
+    # 全量冷启动既慢又会把 Yahoo 打到限流 (IP 级, 连累 K线页); 选具体市场
+    # 只拉该市场。分组按代码解析出的市场标签推导, 与 lists 自由分组无关。
+    # 行情磁盘缓存按 symbols 元组命中, 5 分钟内切回原范围秒回。
+    scope_names = ["全部"] + market_names(watch)
     scope_counts = {"全部": len(all_watch_entries)}
     for name in scope_names[1:]:
-        scope_counts[name] = len(entries_for(watch, name))
+        scope_counts[name] = len(entries_for_market(watch, name))
     # 全屏 = 主区可编辑态; 非全屏只读。退出全屏时若全屏里还有未保存的
     # 修改, session 里的 data_editor 状态仍保留: 非全屏以只读表格展示,
     # 并保留「保存」按钮, 可把刚才全屏中的修改直接落盘。
@@ -653,14 +654,15 @@ def render_portfolio_page() -> None:
     watch_fs = bool(st.session_state.get("watchlist_fullscreen", False))
     watch_locked = watch_fs or watch_pending_edit
     scope = st.selectbox(
-        "自选范围",
+        "市场分组",
         scope_names,
         key="watch_scope",
         format_func=lambda n: f"{n} ({scope_counts.get(n, 0)})",
         help=(
-            "只筛选「自选观察」与自选阈值提醒; 持仓明细、KPI 与净值走势"
-            "始终统计全部持仓 (行情也只拉持仓 + 所选列表, 加快首屏)。"
-            "全屏编辑或有未保存的全屏修改时锁定范围, 避免修改跨范围错位。"
+            "按代码所属市场筛选「自选观察」与自选阈值提醒 (与「所属列表」"
+            "自由分组无关); 持仓明细、KPI 与净值走势始终统计全部持仓 "
+            "(行情也只拉持仓 + 所选市场, 加快首屏)。全屏编辑或有未保存的"
+            "全屏修改时锁定范围, 避免修改跨范围错位。"
         ),
         disabled=watch_locked,
         **STATIC_SELECT_KW,
@@ -670,7 +672,7 @@ def render_portfolio_page() -> None:
     refresh_symbols = tuple(
         st.session_state.pop("_refresh_quotes_pending", ()) or ()
     )
-    watch_entries = entries_for(watch, None if scope == "全部" else scope)
+    watch_entries = entries_for_market(watch, None if scope == "全部" else scope)
     if scope != "全部":
         st.caption(
             ":material/filter_alt: 当前仅筛选自选观察 (持仓/净值仍统计全部持仓)"
@@ -1023,7 +1025,7 @@ def render_portfolio_page() -> None:
         if not watch.get("watchlist"):
             st.info("自选为空。在左侧「自选提醒」中添加代码与价格阈值。")
         else:
-            # 「自选范围」已前置到取数处 (key=watch_scope, 行情按范围拉取),
+            # 「市场分组」已前置到取数处 (key=watch_scope, 行情按市场拉取),
             # 视图 wview 与触发项 trig_all 均按同一范围构建, 此处只留排序
             # 与 TTM 股息率展示开关 (开关改值会 rerun, 顶部的 build 读取新值)。
             with st.container(
@@ -1037,7 +1039,7 @@ def render_portfolio_page() -> None:
                     key="watch_show_yield",
                     disabled=watch_locked,
                     help=(
-                        "勾选后为当前自选范围补 TTM 股息率列 "
+                        "勾选后为当前市场分组补 TTM 股息率列 "
                         "(源顺序沿用「实时行情」链, 6h 缓存); "
                         "首次冷启动会给每只股票发一次基本面请求。"
                     ),
@@ -1094,7 +1096,7 @@ def render_portfolio_page() -> None:
                 else:
                     st.caption(":material/check_circle: 自选中暂无阈值触发")
                 st.caption(
-                    f"自选范围: {scope} ({len(watch_entries)} 只) · "
+                    f"市场分组: {scope} ({len(watch_entries)} 只) · "
                     "只影响自选观察/阈值提醒, 持仓与净值统计全部持仓 · "
                     "阈值按当地货币, I 预警 / II 强提醒。"
                 )

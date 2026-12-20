@@ -15,8 +15,10 @@ from tracker.rules import (
 from tracker.services.watchlist import (
     build_watchlist_view,
     entries_for,
+    entries_for_market,
     fetch_watchlist_view,
     list_names,
+    market_names,
     merge_entries,
     sort_watchlist,
     triggered_entries,
@@ -317,6 +319,45 @@ def test_list_names_and_entries():
         {"symbol": "B", "lists": ["科技", "美股"]},
         {"symbol": "C", "lists": ["科技"]},
     ]
+
+
+def test_market_names_and_entries_ignore_free_lists():
+    """顶部市场分组按代码解析的市场划分, 不读取 lists 自由分组."""
+    data = {
+        "watchlist": [
+            {"symbol": "AAPL", "lists": ["科技"]},
+            {"symbol": "0700.HK", "lists": ["科技", "港股"]},
+            {"symbol": "600519.SS", "lists": ["白酒"]},
+            {"symbol": "BTC-USD", "lists": ["加密"]},
+            {"symbol": "BAD.ZZ", "lists": ["科技"]},
+        ]
+    }
+    assert market_names(data) == ["美股", "港股", "A股", "加密货币"]
+    assert market_names({"watchlist": []}) == []
+    assert entries_for_market(data, "港股") == [data["watchlist"][1]]
+    assert entries_for_market(data, "美股") == [data["watchlist"][0]]
+    # lists 自由分组名不是市场, 命中不到
+    assert entries_for_market(data, "科技") == []
+    # 无法解析市场的代码只出现在「全部」
+    assert [e["symbol"] for e in entries_for_market(data)] == [
+        "AAPL",
+        "0700.HK",
+        "600519.SS",
+        "BTC-USD",
+        "BAD.ZZ",
+    ]
+    assert len(entries_for_market(data, None)) == len(data["watchlist"])
+
+
+def test_market_grouping_dedupes_same_symbol():
+    data = {
+        "watchlist": [
+            {"symbol": "AAPL", "lists": ["科技"], "upper_1": 150.0},
+            {"symbol": "AAPL", "lists": ["美股"], "upper_1": 150.0},
+        ]
+    }
+    assert market_names(data) == ["美股"]
+    assert len(entries_for_market(data, "美股")) == 1
 
 
 def test_merge_entries_flat():

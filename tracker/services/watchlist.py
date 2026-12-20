@@ -110,6 +110,47 @@ def entries_for(data: dict, name: str | None = None) -> list[dict]:
     return dedupe_watch_entries(matched)
 
 
+def entry_market(entry: dict) -> str | None:
+    """条目按代码解析出的市场标签 (如 港股/美股/A股/B股/加密货币); 无法解析返回 None.
+
+    页面顶部「市场分组」用这个口径, 与条目可自由编辑的 ``lists`` 分组无关。
+    """
+    sym = str((entry or {}).get("symbol") or "").strip()
+    if not sym:
+        return None
+    try:
+        return parse(sym).market_label
+    except Exception:
+        return None
+
+
+def market_names(data: dict) -> list[str]:
+    """自选条目实际覆盖的市场标签 (按首次出现顺序去重).
+
+    只统计能解析出市场的条目; 不读取 ``lists``, 因此用户自由分组名
+    (科技/新股/监控...) 不会出现在页面顶部市场下拉里。
+    """
+    names: list[str] = []
+    for e in merge_entries(data):
+        label = entry_market(e)
+        if label and label not in names:
+            names.append(label)
+    return names
+
+
+def entries_for_market(data: dict, name: str | None = None) -> list[dict]:
+    """按代码所属市场分组过滤条目; name 为空返回全部.
+
+    与 ``entries_for`` (按 lists 自由分组过滤) 独立: 顶部下拉用本函数,
+    CLI ``--watchlist``/导入等仍按 lists 过滤。无法解析市场的代码只出现在
+    「全部」范围里。
+    """
+    entries = merge_entries(data)
+    if not name:
+        return entries
+    return [e for e in entries if entry_market(e) == name]
+
+
 def _note_str(v) -> str:
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return ""

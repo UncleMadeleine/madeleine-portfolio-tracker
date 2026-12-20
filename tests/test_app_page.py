@@ -134,7 +134,7 @@ def test_portfolio_page_renders(app_boot):
 
 
 def test_watch_scope_picker_marks_its_effect(monkeypatch, tmp_path):
-    """「自选范围」只筛自选: 选择结果必须可见, 且不影响持仓/KPI."""
+    """顶部「市场分组」只按代码市场筛自选: 效果可见, 且不影响持仓/KPI."""
     at = _boot_app(
         monkeypatch,
         tmp_path,
@@ -146,20 +146,22 @@ def test_watch_scope_picker_marks_its_effect(monkeypatch, tmp_path):
     )
 
     box = at.selectbox(key="watch_scope")
-    assert box.label == "自选范围"
-    assert box.format_func("测试B") == "测试B (1)"
+    assert box.label == "市场分组"
+    # 选项来自代码所属市场, 不是 lists 里的用户自由分组名
+    assert box.options == ["全部 (2)", "美股 (1)", "港股 (1)"]
+    assert box.format_func("港股") == "港股 (1)"
     # 关闭输入过滤 = inputmode none: 移动端点开下拉不弹虚拟键盘, 避免键盘
     # 挤压视口导致页面上下跳动 / 下拉层翻转闪动
     assert box.proto.filter_mode == 3  # FILTER_MODE_NONE
 
-    box.set_value("测试B").run()
+    box.set_value("港股").run()
     assert not at.exception, at.exception
-    # 持仓与 KPI 不受自选范围影响: 仍为 AAPL 2 × 150 × 7.1 = 2,130 CNY
+    # 持仓与 KPI 不受市场分组影响: 仍为 AAPL 2 × 150 × 7.1 = 2,130 CNY
     assert any("2,130" in str(m.value) for m in at.metric)
-    # KPI 标签带上范围, 让"只筛自选"这件事在首屏就能看到
-    assert any("持仓 / 自选 · 测试B" in str(m.label) for m in at.metric)
-    # 自选 tab 标题带范围与条数, 选择效果一眼可见
-    assert any("自选观察 · 测试B (1)" in str(t.label) for t in at.tabs)
+    # KPI 标签带上分组, 让"只筛自选"这件事在首屏就能看到
+    assert any("持仓 / 自选 · 港股" in str(m.label) for m in at.metric)
+    # 自选 tab 标题带分组与条数, 选择效果一眼可见
+    assert any("自选观察 · 港股 (1)" in str(t.label) for t in at.tabs)
     assert any("仅筛选自选观察" in str(c.value) for c in at.caption)
 
 
@@ -218,10 +220,10 @@ def test_main_watchlist_edit_only_fullscreen_save_in_readonly(
                 "pb": 1.5,
                 "custom": "keep",
             },
-            {"symbol": "MSFT", "lists": ["其他"], "name": "微软", "upper_1": 500.0},
+            {"symbol": "0700.HK", "lists": ["其他"], "name": "腾讯", "upper_1": 500.0},
         ],
     )
-    at.selectbox(key="watch_scope").set_value("测试").run()
+    at.selectbox(key="watch_scope").set_value("美股").run()
     # 非全屏正常态: 主表只读, 不实例化主区 data_editor
     assert not any(
         d.key.startswith("watchlist_main_editor_") for d in at.data_editor
@@ -275,7 +277,7 @@ def test_main_watchlist_edit_only_fullscreen_save_in_readonly(
 
     left = storage.load_watchlist(portfolio_page.WATCHLIST_PATH)["watchlist"]
     by = {e["symbol"]: e for e in left}
-    assert set(by) == {"AAPL", "MSFT"}
+    assert set(by) == {"AAPL", "0700.HK"}
     aapl = by["AAPL"]
     assert aapl["upper_1"] == 142.5
     assert aapl["name"] == "苹果新"
@@ -283,10 +285,10 @@ def test_main_watchlist_edit_only_fullscreen_save_in_readonly(
     assert aapl.get("note") is None  # 清空备注即删除键
     assert aapl["metric"] == "price"  # 显式选 price 不被隐藏 pb 覆盖键改回
     assert aapl["pb"] == 1.5 and aapl["custom"] == "keep"
-    # 当前范围外的条目原样保留
-    assert by["MSFT"]["upper_1"] == 500.0
-    assert by["MSFT"]["name"] == "微软"
-    assert by["MSFT"]["lists"] == ["其他"]
+    # 当前市场分组外的条目原样保留
+    assert by["0700.HK"]["upper_1"] == 500.0
+    assert by["0700.HK"]["name"] == "腾讯"
+    assert by["0700.HK"]["lists"] == ["其他"]
 
 
 def test_context_delete_watchlist_from_sidebar_editor(monkeypatch, tmp_path):
@@ -328,15 +330,15 @@ def test_context_delete_target_outside_current_scope_still_confirms(
         holdings=[{"symbol": "AAPL", "quantity": 2, "avg_cost": 100}],
         watchlist=[
             {"symbol": "AAPL", "lists": ["测试A"], "upper_1": 140.0},
-            {"symbol": "MSFT", "lists": ["测试B"], "upper_1": 500.0},
+            {"symbol": "0700.HK", "lists": ["测试B"], "upper_1": 500.0},
         ],
     )
-    at.session_state["watch_scope"] = "测试A"
+    at.session_state["watch_scope"] = "美股"
     at.run(timeout=30)
-    # MSFT 不在当前范围 (测试A) 里, 但右键删除仍应走确认弹窗
+    # 0700.HK 不在当前市场分组 (美股) 里, 但右键删除仍应走确认弹窗
     at.session_state[theme.CONTEXT_ACTION_KEY] = {
         "action": "delete_watchlist",
-        "symbol": "MSFT",
+        "symbol": "0700.HK",
         "nonce": "outside-scope-delete",
     }
     at.run(timeout=30)

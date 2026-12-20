@@ -140,6 +140,8 @@ def render_sidebar(portfolio: dict, watch: dict, watchlist_path) -> pd.DataFrame
                 watch["watchlist"] = []
             st.caption(
                 "同一个代码可属多个列表（「所属列表」列用逗号分隔，如: 科技,美股）。"
+                "此列为用户自由分组; 主区顶部「市场分组」按代码所属市场自动划分，"
+                "不读取此列。"
                 "阈值按当地货币; 两级: upper_1/upper_2、lower_1/lower_2; 可只设一侧。"
                 "指标基准 metric: price=现价 (默认) / pb=市净率 (阈值按 PB 倍数) / "
                 "mcap=总市值 (阈值按当地货币绝对金额) / "

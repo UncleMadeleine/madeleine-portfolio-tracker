@@ -860,6 +860,10 @@ def test_theme_table_right_click_menu_js():
     assert "focusin" in js
     # 右键/Control+左键的 pointerdown 不能先把菜单关掉 (两指双击第二下)
     assert "ev.button === 2 || ev.ctrlKey" in js
+    # 宽屏下主区被侧栏挤到右侧并 max-width 居中: 轻提示按主区中心对齐,
+    # 不能仍按视口中心 (会偏左半个侧栏宽)
+    assert '[data-testid="stMain"]' in js
+    assert "center = r.left + r.width / 2" in js
 
 
 def test_theme_trackpad_guard_blocks_history_swipe():
@@ -958,6 +962,18 @@ def test_theme_mobile_rules():
     # Glide 表头 canvas 在 Android Chromium 滚动合成时需要独立提升
     assert "canvas:not([data-testid=\"data-grid-canvas\"])" in css
     assert "translateZ(0)" in css
+
+
+def test_theme_large_screen_metric_grid():
+    """大屏: 指标卡行等宽等高, 不随内容长度/视口宽度漂移."""
+    from tracker.ui import theme
+
+    css = theme._CSS
+    assert "@media (min-width: 1280px)" in css
+    assert "grid-template-columns: repeat(auto-fit, minmax(120px, 1fr))" in css
+    assert "align-items: stretch" in css
+    # 卡片本体填满网格单元, 带 delta 的卡与其它卡底部对齐
+    assert '[data-testid="stMetric"] {\n    height: 100%;\n  }' in css
 
 
 def test_selected_watchlist_delete_action(monkeypatch, tmp_path):

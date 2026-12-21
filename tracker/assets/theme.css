@@ -888,6 +888,33 @@ h1, h2, h3, h4 {
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(0, 212, 255, 0.4); background-clip: content-box; }
 
+/* ---------- 大屏: 指标卡行等宽等高, 卡片边界不随内容/视口漂移 ---------- */
+/* Streamlit 横向容器默认给每张卡 flex-basis: fit-content, 宽屏下按内容长度
+   分配剩余空间: 卡片宽度参差、带 delta 的卡更高, 且数值更新时边界跟着漂移。
+   大屏统一改 Grid 等宽列 (6 张卡也能在 1280px 级视口单行放下), 高度拉伸
+   对齐; 不命中普通 st.columns (直接子项不是 metric)。 */
+@media (min-width: 1280px) {
+  [data-testid="stHorizontalBlock"]:has(
+      > [data-testid="stElementContainer"] > [data-testid="stMetric"]
+    ) {
+    display: grid !important;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    align-items: stretch;
+    gap: 0.875rem;
+  }
+  [data-testid="stHorizontalBlock"]:has(
+      > [data-testid="stElementContainer"] > [data-testid="stMetric"]
+    ) > [data-testid="stElementContainer"] {
+    width: auto !important;
+    min-width: 0;
+  }
+  [data-testid="stHorizontalBlock"]:has(
+      > [data-testid="stElementContainer"] > [data-testid="stMetric"]
+    ) [data-testid="stMetric"] {
+    height: 100%;
+  }
+}
+
 /* ---------- 窄屏 ---------- */
 @media (max-width: 640px) {
   [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; }
@@ -919,6 +946,11 @@ h1, h2, h3, h4 {
     ) > [data-testid="stElementContainer"] {
     width: auto !important;
     min-width: 0;
+  }
+  [data-testid="stHorizontalBlock"]:has(
+      > [data-testid="stElementContainer"] > [data-testid="stMetric"]
+    ) [data-testid="stMetric"] {
+    height: 100%;
   }
   /* iOS Safari 聚焦字号小于 16px 的输入框会自动放大整页; 移动端统一 16px */
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(

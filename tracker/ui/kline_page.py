@@ -881,10 +881,13 @@ def render_kline_controls(
     # 右键菜单跳转带进来的代码: 首次渲染就视为已提交, 不需要用户再点查询
     if st.session_state.pop("_kline_query_pending", False):
         submitted = True
-    if c4.button("查询", type="primary", icon=":material/search:"):
+    if c4.button(
+        "查询", type="primary", icon=":material/search:", width="stretch"
+    ):
         submitted = True
     force_refresh = c5.button(
         ":material/refresh: 强制刷新",
+        width="stretch",
         help="忽略页面缓存、磁盘 K线缓存与基本面负缓存, 立即重新取数 "
         "(数据源偶发失败后可手动重试, 不必等缓存/负缓存过期)",
     )

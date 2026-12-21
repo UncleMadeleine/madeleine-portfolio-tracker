@@ -350,6 +350,7 @@ def _render_valuation() -> None:
     force = c_force.button(
         ":material/refresh: 强制刷新",
         key="valuation_force",
+        width="stretch",
         help="忽略页面缓存、估值快照缓存与历史序列缓存, 立即重新取数",
     )
     if force:

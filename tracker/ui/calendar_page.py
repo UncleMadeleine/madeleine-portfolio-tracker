@@ -302,7 +302,7 @@ def render_calendar_page() -> None:
             help="yfinance/akshare 拿不到的标的用长桥日历补 (需已 longport-login)",
         )
         refresh = c5.button(
-            ":material/refresh: 刷新", use_container_width=True, type="primary"
+            ":material/refresh: 刷新", width="stretch", type="primary"
         )
 
     syms = _resolve_scope()

@@ -58,6 +58,16 @@ function _ctxKit() {
       document.body.appendChild(el);
     }
     el.textContent = text;
+    // 宽屏下主区在侧栏右侧、且受 max-width 约束居中; 只按视口中心定位会
+    // 相对主区偏左半个侧栏宽 (屏幕越大越明显), 这里按主区中心对齐.
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    var center = vw / 2;
+    var main = document.querySelector('[data-testid="stMain"]');
+    if (main) {
+      var r = main.getBoundingClientRect();
+      if (r.width > 0) { center = r.left + r.width / 2; }
+    }
+    el.style.left = center + 'px';
     el.classList.add('fp-ctx-show');
     if (toastTimer) { clearTimeout(toastTimer); }
     toastTimer = setTimeout(function () {

@@ -951,6 +951,7 @@ def render_portfolio_page() -> None:
                 file_name=f"portfolio_{datetime.now():%Y%m%d}.csv",
                 mime="text/csv",
                 icon=":material/download:",
+                width="stretch",
             )
             dl_mid.button(
                 f"刷新选中{f' ({len(selected)})' if selected else ''}",

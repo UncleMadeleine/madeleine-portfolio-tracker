@@ -582,6 +582,39 @@ def _gc_entry(keys: list, *, dry_run: bool, **extra) -> dict:
     return item
 
 
+def _skipped_gc_result(reason: str | None) -> dict:
+    return {
+        "skipped": True,
+        "reason": reason,
+        "scope_size": 0,
+        "deleted": 0,
+        "would_delete": 0,
+        "tables": {},
+    }
+
+
+def _finish_gc(con, tables: dict[str, dict], *, scope: set[str], dry_run: bool) -> dict:
+    deleted = sum(t["deleted"] for t in tables.values())
+    would_delete = sum(t["orphans"] for t in tables.values())
+    if not dry_run:
+        con.commit()
+    return {
+        "skipped": False,
+        "scope_size": len(scope),
+        "dry_run": dry_run,
+        "deleted": deleted,
+        "would_delete": would_delete,
+        "tables": tables,
+    }
+
+
+def _delete_gc_rows(con, statements: list[tuple[str, list]]) -> None:
+    """按 (SQL, 参数行列表) 批量删除; 空列表跳过."""
+    for sql, rows in statements:
+        if rows:
+            con.executemany(sql, rows)
+
+
 def prune_orphans(*, dry_run: bool = False) -> dict:
     """删除当前持仓/自选之外的孤儿缓存 (可再生数据).
 
@@ -598,13 +631,7 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
     """
     scope, reason = _cache_scope()
     if scope is None:
-        return {
-            "skipped": True,
-            "reason": reason,
-            "scope_size": 0,
-            "deleted": 0,
-            "tables": {},
-        }
+        return _skipped_gc_result(reason)
 
     def _keep(sym: str) -> bool:
         try:
@@ -691,46 +718,37 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
             tables["calendar_cache"] = _gc_entry(cal_orph, dry_run=dry_run)
 
             if not dry_run:
-                if q_orph:
-                    con.executemany(
-                        "DELETE FROM quotes WHERE symbol=?", [(s,) for s in q_orph]
-                    )
-                if ohlc_orph:
-                    con.executemany(
-                        "DELETE FROM ohlc_cache WHERE symbol=? AND months=?",
-                        ohlc_orph,
-                    )
-                if json_orph:
-                    con.executemany(
-                        "DELETE FROM json_cache WHERE key=?", [(k,) for k in json_orph]
-                    )
-                if fund_orph:
-                    con.executemany(
-                        "DELETE FROM fundamentals WHERE symbol=?",
-                        [(s,) for s in fund_orph],
-                    )
-                if series_orph:
-                    con.executemany(
-                        "DELETE FROM series_cache WHERE key=?",
-                        [(k,) for k in series_orph],
-                    )
-                if cal_orph:
-                    con.executemany(
-                        "DELETE FROM calendar_cache WHERE key=?",
-                        [(k,) for k in cal_orph],
-                    )
-                con.commit()
+                _delete_gc_rows(
+                    con,
+                    [
+                        (
+                            "DELETE FROM quotes WHERE symbol=?",
+                            [(s,) for s in q_orph],
+                        ),
+                        (
+                            "DELETE FROM ohlc_cache WHERE symbol=? AND months=?",
+                            ohlc_orph,
+                        ),
+                        (
+                            "DELETE FROM json_cache WHERE key=?",
+                            [(k,) for k in json_orph],
+                        ),
+                        (
+                            "DELETE FROM fundamentals WHERE symbol=?",
+                            [(s,) for s in fund_orph],
+                        ),
+                        (
+                            "DELETE FROM series_cache WHERE key=?",
+                            [(k,) for k in series_orph],
+                        ),
+                        (
+                            "DELETE FROM calendar_cache WHERE key=?",
+                            [(k,) for k in cal_orph],
+                        ),
+                    ],
+                )
 
-            deleted = sum(t["deleted"] for t in tables.values())
-            would_delete = sum(t["orphans"] for t in tables.values())
-            return {
-                "skipped": False,
-                "scope_size": len(scope),
-                "dry_run": dry_run,
-                "deleted": deleted,
-                "would_delete": would_delete,
-                "tables": tables,
-            }
+            return _finish_gc(con, tables, scope=scope, dry_run=dry_run)
 
     try:
         return _cache._with_schema_retry(_run)
@@ -951,14 +969,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
     """
     scope, reason = _cache_scope()
     if scope is None:
-        return {
-            "skipped": True,
-            "reason": reason,
-            "scope_size": 0,
-            "deleted": 0,
-            "would_delete": 0,
-            "tables": {},
-        }
+        return _skipped_gc_result(reason)
 
     from . import source_order as source_order_mod
     from . import storage
@@ -1014,49 +1025,41 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
             tables["calendar_cache"] = _gc_entry(cal_bad, dry_run=dry_run)
 
             if not dry_run:
-                if q_bad:
-                    con.executemany(
-                        "DELETE FROM quotes WHERE symbol=?", [(s,) for s in q_bad]
-                    )
-                if f_bad:
-                    con.executemany(
-                        "DELETE FROM fundamentals WHERE symbol=?",
-                        [(s,) for s in f_bad],
-                    )
-                if fx_rows:
-                    con.executemany(
-                        "DELETE FROM fx_rates WHERE base=? AND currency=?", fx_rows
-                    )
-                if ohlc_bad:
-                    con.executemany(
-                        "DELETE FROM ohlc_cache WHERE symbol=? AND months=?", ohlc_bad
-                    )
-                if series_bad:
-                    con.executemany(
-                        "DELETE FROM series_cache WHERE key=?",
-                        [(k,) for k in series_bad],
-                    )
-                if json_bad:
-                    con.executemany(
-                        "DELETE FROM json_cache WHERE key=?", [(k,) for k in json_bad]
-                    )
-                if cal_bad:
-                    con.executemany(
-                        "DELETE FROM calendar_cache WHERE key=?",
-                        [(k,) for k in cal_bad],
-                    )
-                con.commit()
+                _delete_gc_rows(
+                    con,
+                    [
+                        (
+                            "DELETE FROM quotes WHERE symbol=?",
+                            [(s,) for s in q_bad],
+                        ),
+                        (
+                            "DELETE FROM fundamentals WHERE symbol=?",
+                            [(s,) for s in f_bad],
+                        ),
+                        (
+                            "DELETE FROM fx_rates WHERE base=? AND currency=?",
+                            fx_rows,
+                        ),
+                        (
+                            "DELETE FROM ohlc_cache WHERE symbol=? AND months=?",
+                            ohlc_bad,
+                        ),
+                        (
+                            "DELETE FROM series_cache WHERE key=?",
+                            [(k,) for k in series_bad],
+                        ),
+                        (
+                            "DELETE FROM json_cache WHERE key=?",
+                            [(k,) for k in json_bad],
+                        ),
+                        (
+                            "DELETE FROM calendar_cache WHERE key=?",
+                            [(k,) for k in cal_bad],
+                        ),
+                    ],
+                )
 
-            deleted = sum(t["deleted"] for t in tables.values())
-            would_delete = sum(t["orphans"] for t in tables.values())
-            return {
-                "skipped": False,
-                "scope_size": len(scope),
-                "dry_run": dry_run,
-                "deleted": deleted,
-                "would_delete": would_delete,
-                "tables": tables,
-            }
+            return _finish_gc(con, tables, scope=scope, dry_run=dry_run)
 
     try:
         return _cache._with_schema_retry(_run)

@@ -254,66 +254,42 @@ def _fetch_evm_routescan(
     # 3. 窗口内 ERC-20 转账
     rows, truncated = _routescan_pages(f"{base}/erc20-transfers", cfg, stop_ts=start_ts)
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timestamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
-        contract = row.get("tokenAddress")
-        if not contract:
-            continue
-        asset = _token_asset(
-            chain,
-            contract,
-            row.get("tokenSymbol"),
-            row.get("tokenDecimals"),
+    for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
+        _add_token_movement(
+            ledger,
+            ts,
+            chain=chain,
+            address=address,
+            contract=row.get("tokenAddress"),
+            symbol=row.get("tokenSymbol"),
+            decimals=row.get("tokenDecimals"),
+            amount_raw=row.get("amount"),
+            src=row.get("from"),
+            dst=row.get("to"),
+            txid=row.get("txHash"),
         )
-        amount = _raw_to_amount(row.get("amount"), asset.decimals)
-        if amount is None or amount == 0:
-            continue
-        src = str(row.get("from") or "").lower()
-        dst = str(row.get("to") or "").lower()
-        addr = address.lower()
-        if src == addr:
-            ledger.add_transfer(ts, asset, -amount, str(row.get("txHash") or ""))
-        if dst == addr:
-            ledger.add_transfer(ts, asset, amount, str(row.get("txHash") or ""))
 
     # 4. 窗口内普通交易 (原生币转入/转出 + 手续费)
     rows, truncated = _routescan_pages(f"{base}/transactions", cfg, stop_ts=start_ts)
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timestamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
-        src = str(row.get("from") or "").lower()
-        dst = str(row.get("to") or "").lower()
-        addr = address.lower()
-        value = _to_float(row.get("value")) or 0.0
-        gas_used = _to_float(row.get("gasUsed")) or 0.0
-        gas_price = _to_float(row.get("gasPrice")) or 0.0
-        fee = gas_used * gas_price
+    for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
+        fee = (_to_float(row.get("gasUsed")) or 0.0) * (
+            _to_float(row.get("gasPrice")) or 0.0
+        )
         if fee <= 0:
             fee = _to_float(row.get("burnedFees")) or 0.0
-        ok = _tx_ok(row.get("status", True))
-        if src == addr:
-            spend = (value if ok else 0.0) + fee
-            if spend:
-                ledger.add_transfer(
-                    ts,
-                    native,
-                    -spend / (10**native.decimals),
-                    str(row.get("id") or ""),
-                )
-        # 自转 (from == to == 地址) 时上面扣了 value+fee, 这里必须把 value 加回:
-        # 否则一笔自己转给自己会被当成全额转出, 历史余额整体偏移。用独立 if
-        # 而不是 elif, 对普通转入仍然只走这一支。
-        if dst == addr and ok and value:
-            ledger.add_transfer(
-                ts,
-                native,
-                value / (10**native.decimals),
-                str(row.get("id") or ""),
-            )
+        _add_native_tx(
+            ledger,
+            ts,
+            native=native,
+            address=address,
+            value_raw=row.get("value"),
+            fee=fee,
+            ok=_tx_ok(row.get("status", True)),
+            src=row.get("from"),
+            dst=row.get("to"),
+            txid=row.get("id"),
+        )
 
     # 5. 内部交易: 合约转给钱包 / 钱包经合约转出的原生币
     try:
@@ -321,32 +297,25 @@ def _fetch_evm_routescan(
             f"{base}/internal-operations", cfg, stop_ts=start_ts
         )
         ledger.truncated = ledger.truncated or truncated
-        for row in rows:
-            ts = _parse_ts(row.get("timestamp"))
-            if ts is None or ts < start_ts or ts > end_ts:
-                continue
-            if not _tx_ok(row.get("status", True)):
-                continue
-            # Routescan 的 internal-operations 会把每笔交易的根调用
-            # (opIndex=0) 也列出来, 它和 /transactions 的同一条记录完全重复。
-            # 不跳过会把所有原生币转入/转出计算两遍, 反推历史余额时整体偏移。
+        for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
+            # 根调用 (opIndex=0) 与 /transactions 重复, 跳过避免双计。
+            op_idx = row.get("opIndex")
             try:
-                if row.get("opIndex") is not None and int(row["opIndex"]) == 0:
+                if op_idx is not None and int(op_idx) == 0:
                     continue
             except (TypeError, ValueError):
                 pass
-            value = _to_float(row.get("value")) or 0.0
-            if not value:
-                continue
-            src = str(row.get("from") or "").lower()
-            dst = str(row.get("to") or "").lower()
-            addr = address.lower()
-            txid = str(row.get("txHash") or "")
-            if dst == addr:
-                ledger.add_transfer(ts, native, value / (10**native.decimals), txid)
-            # 自转/自调用同样要两边都记: 只加不减会把内部自转当成凭空收入。
-            if src == addr:
-                ledger.add_transfer(ts, native, -value / (10**native.decimals), txid)
+            _add_internal_tx(
+                ledger,
+                ts,
+                native=native,
+                address=address,
+                value_raw=row.get("value"),
+                ok=_tx_ok(row.get("status", True)),
+                src=row.get("from"),
+                dst=row.get("to"),
+                txid=row.get("txHash"),
+            )
     except WalletHistoryError as e:
         ledger.notes.append(f"内部交易未取到, 原生币历史可能偏低: {e}")
 
@@ -407,6 +376,100 @@ def _tx_ok(value: Any) -> bool:
         return value != 0
     s = str(value).strip().lower()
     return s not in ("", "0", "false", "fail", "failed", "error", "reverted")
+
+
+# ---------------------------------------------------------------------------
+# 三个 EVM 源共用的账本回放 (各源只负责抽取原始字段)
+# ---------------------------------------------------------------------------
+
+
+def _window_rows(rows: list[dict], ts_key: str, start_ts: int, end_ts: int):
+    """只产出时间落在 [start_ts, end_ts] 内的 (ts, row)."""
+    for row in rows:
+        ts = _parse_ts(row.get(ts_key))
+        if ts is not None and start_ts <= ts <= end_ts:
+            yield ts, row
+
+
+def _add_token_movement(
+    ledger: Ledger,
+    ts: int,
+    *,
+    chain: str,
+    address: str,
+    contract: Any,
+    symbol: Any,
+    decimals: Any,
+    amount_raw: Any,
+    src: Any,
+    dst: Any,
+    txid: Any,
+) -> None:
+    if not contract:
+        return
+    asset = _token_asset(chain, contract, symbol, decimals)
+    amount = _raw_to_amount(amount_raw, asset.decimals)
+    if amount is None or amount == 0:
+        return
+    addr = address.lower()
+    txid_s = str(txid or "")
+    if str(src or "").lower() == addr:
+        ledger.add_transfer(ts, asset, -amount, txid_s)
+    if str(dst or "").lower() == addr:
+        ledger.add_transfer(ts, asset, amount, txid_s)
+
+
+def _add_native_tx(
+    ledger: Ledger,
+    ts: int,
+    *,
+    native,
+    address: str,
+    value_raw: Any,
+    fee: float,
+    ok: bool,
+    src: Any,
+    dst: Any,
+    txid: Any,
+) -> None:
+    value = _to_float(value_raw) or 0.0
+    scale = 10**native.decimals
+    addr = address.lower()
+    txid_s = str(txid or "")
+    if str(src or "").lower() == addr:
+        spend = (value if ok else 0.0) + fee
+        if spend:
+            ledger.add_transfer(ts, native, -spend / scale, txid_s)
+    # 自转 (from == to == 地址): 扣款后把 value 加回, 净变化只剩手续费。
+    if str(dst or "").lower() == addr and ok and value:
+        ledger.add_transfer(ts, native, value / scale, txid_s)
+
+
+def _add_internal_tx(
+    ledger: Ledger,
+    ts: int,
+    *,
+    native,
+    address: str,
+    value_raw: Any,
+    ok: bool,
+    src: Any,
+    dst: Any,
+    txid: Any,
+) -> None:
+    if not ok:
+        return
+    value = _to_float(value_raw) or 0.0
+    if not value:
+        return
+    scale = 10**native.decimals
+    addr = address.lower()
+    txid_s = str(txid or "")
+    if str(dst or "").lower() == addr:
+        ledger.add_transfer(ts, native, value / scale, txid_s)
+    # 自转/自调用两边都记 (净变化 0), 不能只加不减。
+    if str(src or "").lower() == addr:
+        ledger.add_transfer(ts, native, -value / scale, txid_s)
 
 
 def _fetch_evm_blockscout(
@@ -483,47 +546,29 @@ def _fetch_evm_blockscout(
         f"{base}/token-transfers?type=ERC-20", cfg, stop_ts=start_ts
     )
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timestamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
+    for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
         token = row.get("token") or {}
-        contract = token.get("address_hash") or token.get("address")
-        if not contract:
-            continue
         total = row.get("total") or {}
-        asset = _token_asset(
-            chain,
-            contract,
-            token.get("symbol"),
-            token.get("decimals") or total.get("decimals"),
+        _add_token_movement(
+            ledger,
+            ts,
+            chain=chain,
+            address=address,
+            contract=token.get("address_hash") or token.get("address"),
+            symbol=token.get("symbol"),
+            decimals=token.get("decimals") or total.get("decimals"),
+            amount_raw=total.get("value"),
+            src=_bs_hash(row.get("from")),
+            dst=_bs_hash(row.get("to")),
+            txid=row.get("transaction_hash"),
         )
-        amount = _raw_to_amount(total.get("value"), asset.decimals)
-        if amount is None or amount == 0:
-            continue
-        src = _bs_hash(row.get("from")).lower()
-        dst = _bs_hash(row.get("to")).lower()
-        addr = address.lower()
-        txid = str(row.get("transaction_hash") or "")
-        if src == addr:
-            ledger.add_transfer(ts, asset, -amount, txid)
-        if dst == addr:
-            ledger.add_transfer(ts, asset, amount, txid)
 
     # 窗口内普通交易 (原生币 + 手续费)
     rows, truncated = _blockscout_pages(f"{base}/transactions", cfg, stop_ts=start_ts)
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timestamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
-        src = _bs_hash(row.get("from")).lower()
-        dst = _bs_hash(row.get("to")).lower()
-        addr = address.lower()
-        value = _to_float(row.get("value")) or 0.0
+    for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
         # Blockscout v2 的 fee 是对象 ({"type":"actual","value":"..."}),
-        # 直接 float() 会得到 0, 导致所有转出交易都不扣手续费; 部分版本/
-        # 自建实例仍给数字或 gas_used×gas_price, 三种形态都要兼容。
+        # 直接 float() 得 0; 兼容对象/数字/gas_used×gas_price 三种形态。
         raw_fee = row.get("fee")
         if isinstance(raw_fee, dict):
             fee = _to_float(raw_fee.get("value")) or 0.0
@@ -533,15 +578,18 @@ def _fetch_evm_blockscout(
             fee = (_to_float(row.get("gas_used")) or 0.0) * (
                 _to_float(row.get("gas_price")) or 0.0
             )
-        ok = _tx_ok(row.get("status"))
-        txid = str(row.get("hash") or "")
-        if src == addr:
-            spend = (value if ok else 0.0) + fee
-            if spend:
-                ledger.add_transfer(ts, native, -spend / (10**native.decimals), txid)
-        # 自转 (from == to == 地址): 扣款后要把 value 加回, 否则会被当成全额转出。
-        if dst == addr and ok and value:
-            ledger.add_transfer(ts, native, value / (10**native.decimals), txid)
+        _add_native_tx(
+            ledger,
+            ts,
+            native=native,
+            address=address,
+            value_raw=row.get("value"),
+            fee=fee,
+            ok=_tx_ok(row.get("status")),
+            src=_bs_hash(row.get("from")),
+            dst=_bs_hash(row.get("to")),
+            txid=row.get("hash"),
+        )
 
     # 内部交易
     try:
@@ -549,24 +597,18 @@ def _fetch_evm_blockscout(
             f"{base}/internal-transactions", cfg, stop_ts=start_ts
         )
         ledger.truncated = ledger.truncated or truncated
-        for row in rows:
-            ts = _parse_ts(row.get("timestamp"))
-            if ts is None or ts < start_ts or ts > end_ts:
-                continue
-            if not _tx_ok(row.get("success", True)):
-                continue
-            value = _to_float(row.get("value")) or 0.0
-            if not value:
-                continue
-            src = _bs_hash(row.get("from")).lower()
-            dst = _bs_hash(row.get("to")).lower()
-            addr = address.lower()
-            txid = str(row.get("transaction_hash") or row.get("hash") or "")
-            if dst == addr:
-                ledger.add_transfer(ts, native, value / (10**native.decimals), txid)
-            # 自转/自调用两边都记 (净变化 0), 不能只加不减。
-            if src == addr:
-                ledger.add_transfer(ts, native, -value / (10**native.decimals), txid)
+        for ts, row in _window_rows(rows, "timestamp", start_ts, end_ts):
+            _add_internal_tx(
+                ledger,
+                ts,
+                native=native,
+                address=address,
+                value_raw=row.get("value"),
+                ok=_tx_ok(row.get("success", True)),
+                src=_bs_hash(row.get("from")),
+                dst=_bs_hash(row.get("to")),
+                txid=row.get("transaction_hash") or row.get("hash"),
+            )
     except WalletHistoryError as e:
         ledger.notes.append(f"Blockscout 内部交易未取到, 原生币历史可能偏低: {e}")
 
@@ -731,31 +773,23 @@ def _fetch_evm_etherscan_like(
         stop_ts=start_ts,
     )
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timeStamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
+    for ts, row in _window_rows(rows, "timeStamp", start_ts, end_ts):
         contract = row.get("contractAddress")
-        if not contract:
-            continue
-        token_contracts.add(str(contract))
-        asset = _token_asset(
-            chain,
-            contract,
-            row.get("tokenSymbol"),
-            row.get("tokenDecimal"),
+        if contract:
+            token_contracts.add(str(contract))
+        _add_token_movement(
+            ledger,
+            ts,
+            chain=chain,
+            address=address,
+            contract=contract,
+            symbol=row.get("tokenSymbol"),
+            decimals=row.get("tokenDecimal"),
+            amount_raw=row.get("value"),
+            src=row.get("from"),
+            dst=row.get("to"),
+            txid=row.get("hash"),
         )
-        amount = _raw_to_amount(row.get("value"), asset.decimals)
-        if amount is None or amount == 0:
-            continue
-        src = str(row.get("from") or "").lower()
-        dst = str(row.get("to") or "").lower()
-        addr = address.lower()
-        txid = str(row.get("hash") or "")
-        if src == addr:
-            ledger.add_transfer(ts, asset, -amount, txid)
-        if dst == addr:
-            ledger.add_transfer(ts, asset, amount, txid)
 
     # addresstokenbalance 不可用时: 对窗口内出现过的代币补查当前余额
     known_current = set(ledger.current)
@@ -798,26 +832,22 @@ def _fetch_evm_etherscan_like(
         stop_ts=start_ts,
     )
     ledger.truncated = ledger.truncated or truncated
-    for row in rows:
-        ts = _parse_ts(row.get("timeStamp"))
-        if ts is None or ts < start_ts or ts > end_ts:
-            continue
-        src = str(row.get("from") or "").lower()
-        dst = str(row.get("to") or "").lower()
-        addr = address.lower()
-        value = _to_float(row.get("value")) or 0.0
-        gas_used = _to_float(row.get("gasUsed")) or 0.0
-        gas_price = _to_float(row.get("gasPrice")) or 0.0
-        fee = gas_used * gas_price
-        ok = str(row.get("isError") or "0") != "1"
-        txid = str(row.get("hash") or "")
-        if src == addr:
-            spend = (value if ok else 0.0) + fee
-            if spend:
-                ledger.add_transfer(ts, native, -spend / (10**native.decimals), txid)
-        # 自转 (from == to == 地址) 时扣款后把 value 加回, 净变化只剩手续费。
-        if dst == addr and ok and value:
-            ledger.add_transfer(ts, native, value / (10**native.decimals), txid)
+    for ts, row in _window_rows(rows, "timeStamp", start_ts, end_ts):
+        fee = (_to_float(row.get("gasUsed")) or 0.0) * (
+            _to_float(row.get("gasPrice")) or 0.0
+        )
+        _add_native_tx(
+            ledger,
+            ts,
+            native=native,
+            address=address,
+            value_raw=row.get("value"),
+            fee=fee,
+            ok=str(row.get("isError") or "0") != "1",
+            src=row.get("from"),
+            dst=row.get("to"),
+            txid=row.get("hash"),
+        )
 
     # 内部交易
     try:
@@ -831,24 +861,18 @@ def _fetch_evm_etherscan_like(
             stop_ts=start_ts,
         )
         ledger.truncated = ledger.truncated or truncated
-        for row in rows:
-            ts = _parse_ts(row.get("timeStamp"))
-            if ts is None or ts < start_ts or ts > end_ts:
-                continue
-            if str(row.get("isError") or "0") == "1":
-                continue
-            value = _to_float(row.get("value")) or 0.0
-            if not value:
-                continue
-            src = str(row.get("from") or "").lower()
-            dst = str(row.get("to") or "").lower()
-            addr = address.lower()
-            txid = str(row.get("hash") or "")
-            if dst == addr:
-                ledger.add_transfer(ts, native, value / (10**native.decimals), txid)
-            # 自转两边都记; 只走 dst 分支会凭空多出一笔收入。
-            if src == addr:
-                ledger.add_transfer(ts, native, -value / (10**native.decimals), txid)
+        for ts, row in _window_rows(rows, "timeStamp", start_ts, end_ts):
+            _add_internal_tx(
+                ledger,
+                ts,
+                native=native,
+                address=address,
+                value_raw=row.get("value"),
+                ok=str(row.get("isError") or "0") != "1",
+                src=row.get("from"),
+                dst=row.get("to"),
+                txid=row.get("hash"),
+            )
     except WalletHistoryError as e:
         ledger.notes.append(f"{label} 内部交易未取到, 原生币历史可能偏低: {e}")
 

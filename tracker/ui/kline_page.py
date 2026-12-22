@@ -54,32 +54,6 @@ _KLINE_CHART = st.components.v2.component(
 )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def render_kline_view(
     kdf: pd.DataFrame,
     symbol: str,
@@ -176,10 +150,6 @@ def render_kline_view(
             parts.append(note)
         st.caption(" · ".join(parts))
     return result
-
-
-
-
 
 
 def render_compare_chart(data: dict, *, height: int = 560) -> None:
@@ -1322,6 +1292,5 @@ def render_kline_page(
         render_crypto_compare_controls(quick_symbols(), crypto_source)
     else:
         render_kline_controls(prefer_akshare, use_ibkr, use_longport, crypto_source)
-
 
 

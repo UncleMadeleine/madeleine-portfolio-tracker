@@ -19,6 +19,22 @@ from ..providers.base import Quote
 from ..storage import dedupe_watch_entries, parse_lists, normalize_watch_entry
 from ..symbols import parse
 
+from ..rules import (
+    METRIC_DIVIDEND_YIELD,
+    METRIC_MCAP,
+    METRIC_PB,
+    STATUS_NO_DATA,
+    STATUS_RANK,
+    STATUS_WITHIN,
+    entry_book_value,
+    entry_dividend_yield,
+    entry_market_cap,
+    evaluate_thresholds,
+    metric_for_entry,
+    metric_value_for_quote,
+    parse_thresholds,
+)
+
 # 自选视图的固定列顺序: pandas 从逐行 dict 并集推列, 不同市场/范围里
 # 首个出现的 metric/threshold 组合不同 (pb/mcap/股息率) 或带不带 dist 列,
 # 会让同一张表切换「自选范围」后表头顺序漂移. 构造完统一按此顺序重排.
@@ -46,21 +62,6 @@ _WATCHLIST_COLUMN_ORDER = (
     "base_value",
     "market_cap",
     "triggered",
-)
-from ..rules import (
-    METRIC_DIVIDEND_YIELD,
-    METRIC_MCAP,
-    METRIC_PB,
-    STATUS_NO_DATA,
-    STATUS_RANK,
-    STATUS_WITHIN,
-    entry_book_value,
-    entry_dividend_yield,
-    entry_market_cap,
-    evaluate_thresholds,
-    metric_for_entry,
-    metric_value_for_quote,
-    parse_thresholds,
 )
 
 

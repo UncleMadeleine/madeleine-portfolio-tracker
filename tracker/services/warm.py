@@ -87,6 +87,18 @@ _last_cache_gc = 0.0
 _cache_gc_lock = threading.Lock()
 
 
+def _run_cache_maintenance(label: str, fn) -> dict | None:
+    """执行一次缓存维护; 失败不影响保温."""
+    try:
+        result = fn()
+        if result.get("deleted"):
+            logger.info("%s: %s 条", label, result["deleted"])
+        return result
+    except Exception:  # noqa: BLE001 - 维护任务失败不能拖垮保温
+        logger.warning("%s失败", label, exc_info=True)
+        return None
+
+
 def _maybe_prune_orphans() -> dict | None:
     """按当前持仓/自选清理孤儿缓存; 每天最多一次, 失败不影响保温."""
     global _last_cache_prune
@@ -95,16 +107,9 @@ def _maybe_prune_orphans() -> dict | None:
         if now - _last_cache_prune < CACHE_PRUNE_INTERVAL:
             return None
         _last_cache_prune = now
-    try:
-        from .. import cache as cache_mod
+    from .. import cache as cache_mod
 
-        result = cache_mod.prune_orphans()
-        if result.get("deleted"):
-            logger.info("清理孤儿缓存: %s 条", result["deleted"])
-        return result
-    except Exception:  # noqa: BLE001 - 维护任务失败不能拖垮保温
-        logger.warning("清理孤儿缓存失败", exc_info=True)
-        return None
+    return _run_cache_maintenance("清理孤儿缓存", cache_mod.prune_orphans)
 
 
 def _maybe_gc_invalid() -> dict | None:
@@ -115,16 +120,9 @@ def _maybe_gc_invalid() -> dict | None:
         if now - _last_cache_gc < CACHE_GC_INTERVAL:
             return None
         _last_cache_gc = now
-    try:
-        from .. import cache as cache_mod
+    from .. import cache as cache_mod
 
-        result = cache_mod.gc_invalid()
-        if result.get("deleted"):
-            logger.info("清理无效缓存: %s 条", result["deleted"])
-        return result
-    except Exception:  # noqa: BLE001 - 维护任务失败不能拖垮保温
-        logger.warning("清理无效缓存失败", exc_info=True)
-        return None
+    return _run_cache_maintenance("清理无效缓存", cache_mod.gc_invalid)
 
 
 def refresh_period(n_symbols: int) -> float:
@@ -744,6 +742,16 @@ HISTORY_WARM_TTL = 6 * 3600
 HISTORY_WARM_WORKERS = 4
 
 
+def _run_warm_pool(symbols: list[str], fn, workers: int) -> dict[str, str]:
+    """并发预热一批代码, 返回 {失败代码: 原因}."""
+    errors: dict[str, str] = {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(symbols))) as pool:
+        for sym, err in pool.map(fn, symbols):
+            if err:
+                errors[sym] = err
+    return errors
+
+
 def warm_holdings_history_once(*, portfolio_path=None, extra_symbols=()) -> dict:
     """只按持仓 (可加 --symbols) 预热 K线, 不碰 702 只自选.
 
@@ -787,13 +795,7 @@ def warm_holdings_history_once(*, portfolio_path=None, extra_symbols=()) -> dict
             return sym, "无历史数据"
         return sym, None
 
-    errors: dict[str, str] = {}
-    with ThreadPoolExecutor(
-        max_workers=min(HISTORY_WARM_WORKERS, len(symbols))
-    ) as pool:
-        for sym, err in pool.map(_one, symbols):
-            if err:
-                errors[sym] = err
+    errors = _run_warm_pool(symbols, _one, HISTORY_WARM_WORKERS)
     return {
         "symbols": symbols,
         "ok": len(symbols) - len(errors),
@@ -863,13 +865,7 @@ def warm_valuation_once(*, portfolio_path=None, extra_symbols=()) -> dict:
             return sym, str(e) or type(e).__name__
         return sym, None
 
-    errors: dict[str, str] = {}
-    with ThreadPoolExecutor(
-        max_workers=min(VALUATION_WARM_WORKERS, len(symbols))
-    ) as pool:
-        for sym, err in pool.map(_one, symbols):
-            if err:
-                errors[sym] = err
+    errors = _run_warm_pool(symbols, _one, VALUATION_WARM_WORKERS)
     return {
         "symbols": symbols,
         "ok": len(symbols) - len(errors),

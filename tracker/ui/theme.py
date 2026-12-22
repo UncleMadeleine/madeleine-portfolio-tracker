@@ -21,6 +21,7 @@ import json
 
 import streamlit as st
 
+from ..charting_core import CHART_PALETTE
 from ..ctx_menu_js import CTX_MENU_KIT_JS
 from ..paths import read_asset
 
@@ -168,17 +169,8 @@ def chip(text: str, icon: str = "", title: str = "") -> str:
     )
 
 
-# 图表分类配色: 青-紫-琥珀-绿-红-靛-灰, 与页面霓虹主色一致 (首色避开涨跌红绿)
-CHART_COLORS = [
-    "#00d4ff",
-    "#bf5af2",
-    "#ff9f0a",
-    "#32d74b",
-    "#ff453a",
-    "#7c6cff",
-    "#f7d774",
-    "#94a3b8",
-]
+# 图表分类配色: 与页面霓虹主色一致 (定义在 charting_core 供 PNG/UI 共用)
+CHART_COLORS = list(CHART_PALETTE)
 
 
 def style_chart(fig, *, transparent: bool = True):

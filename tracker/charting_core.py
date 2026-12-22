@@ -51,6 +51,18 @@ KDJ_J_COLOR = "#e15b64"  # KDJ J 线 - 红
 
 PERIOD_LABELS = {"daily": "日K", "weekly": "周K", "monthly": "月K"}
 
+# 多序列图表分类配色: 青-紫-琥珀-绿-红-靛-黄-灰 (首色避开涨跌红绿)
+CHART_PALETTE = (
+    "#00d4ff",
+    "#bf5af2",
+    "#ff9f0a",
+    "#32d74b",
+    "#ff453a",
+    "#7c6cff",
+    "#f7d774",
+    "#94a3b8",
+)
+
 
 def clean_ohlc(df: pd.DataFrame, *, allow_nonpositive: bool = False) -> pd.DataFrame:
     """清洗日线数据, 保证绘图与统计准确:

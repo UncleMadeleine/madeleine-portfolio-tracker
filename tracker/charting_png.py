@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from .charting_core import (
+    CHART_PALETTE,
     DEFAULT_MA,
     MA_PALETTE,
     PERIOD_LABELS,
@@ -28,6 +29,7 @@ from .charting_core import (
     resample_ohlc,
     up_down_colors,
 )
+from .util import normalize_dates as _naive_dates
 
 # 与页面/plotly 深色主题一致的配色
 _BG = "#0a0a0f"
@@ -637,18 +639,6 @@ def candlestick_png(
     return p.save_png()
 
 
-def _naive_datetime(values) -> pd.Series:
-    """日期序列转 naive datetime (跨市场 tz-aware/naive 混用不炸 min/max)."""
-    s = pd.to_datetime(values, errors="coerce")
-    if isinstance(s, pd.Series):
-        if getattr(s.dt, "tz", None) is not None:
-            s = s.dt.tz_localize(None)
-        return s
-    if getattr(s, "tz", None) is not None:
-        s = s.tz_localize(None)
-    return pd.Series(s)
-
-
 def compare_png(
     frames: dict[str, pd.DataFrame],
     *,
@@ -674,23 +664,14 @@ def compare_png(
     width = max(640.0, float(width))
     p = _Painter(width, height, scale)
 
-    palette = (
-        "#00d4ff",
-        "#bf5af2",
-        "#ff9f0a",
-        "#32d74b",
-        "#ff453a",
-        "#7c6cff",
-        "#f7d774",
-        "#94a3b8",
-    )
+    palette = CHART_PALETTE
     series: list[dict] = []
     for i, (code, df) in enumerate(frames.items()):
         d = resample_ohlc(df, period) if period != "daily" else df
         d = clean_ohlc(d)
         if d.empty:
             continue
-        x = _naive_datetime(d["date"])
+        x = _naive_dates(d["date"])
         y = d["close"].astype(float)
         if not raw:
             first = float(y.iloc[0]) if len(y) else 0.0
@@ -707,7 +688,7 @@ def compare_png(
         ratio_series = {
             "name": ratio.get("name") or "ratio",
             "color": ratio.get("color") or "#ff5da2",
-            "x": _naive_datetime([pt["time"] for pt in rd]),
+            "x": _naive_dates([pt["time"] for pt in rd]),
             "y": [float(pt["value"]) for pt in rd],
             "mean": ratio.get("mean"),
         }

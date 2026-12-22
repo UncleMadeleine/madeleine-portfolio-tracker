@@ -26,6 +26,7 @@ from . import prices
 from . import wallet_history
 from .symbols import STABLE_USD_QUOTES
 from .util import finite_float as _num
+from .util import normalize_dates
 
 _WALLET_SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9._-]*$")
 _MAX_DAYS = 3650
@@ -93,10 +94,7 @@ def _price_series(
     if df is None or df.empty or "close" not in df.columns:
         return None, f"{quote}: 无历史行情"
     s = df[["date", "close"]].copy()
-    s["date"] = pd.to_datetime(s["date"], errors="coerce")
-    if getattr(s["date"].dt, "tz", None) is not None:
-        s["date"] = s["date"].dt.tz_localize(None)
-    s["date"] = s["date"].dt.normalize()
+    s["date"] = normalize_dates(s["date"]).dt.normalize()
     s["close"] = pd.to_numeric(s["close"], errors="coerce")
     s = s.dropna(subset=["date", "close"]).sort_values("date")
     s = s.drop_duplicates("date", keep="last")

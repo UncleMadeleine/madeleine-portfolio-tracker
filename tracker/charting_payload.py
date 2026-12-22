@@ -426,6 +426,39 @@ def _ohlc_rows(df: pd.DataFrame) -> list[tuple[str, float, float, float, float]]
     return rows
 
 
+def _prepared_pair(
+    frames: dict[str, pd.DataFrame],
+    numerator: str,
+    denominator: str,
+    period: str,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    def _prepared(sym: str) -> pd.DataFrame:
+        df = frames[sym]
+        return resample_ohlc(df, period) if period != "daily" else clean_ohlc(df)
+
+    return _prepared(numerator), _prepared(denominator)
+
+
+def _fx_series(fx_df: pd.DataFrame | None) -> tuple[list[str], list[float]]:
+    """清洗汇率日线 → (日期列表, 汇率列表); 无效输入返回空."""
+    if fx_df is None or fx_df.empty:
+        return [], []
+    fx_clean = fx_df.copy()
+    fx_clean["date"] = pd.to_datetime(fx_clean["date"], errors="coerce")
+    fx_clean["close"] = pd.to_numeric(fx_clean["close"], errors="coerce")
+    fx_clean = fx_clean.dropna(subset=["date", "close"])
+    fx_clean = fx_clean[fx_clean["close"] > 0]
+    return _close_rows(fx_clean) if not fx_clean.empty else ([], [])
+
+
+def _fx_rate_at(fx_times: list[str], fx_vals: list[float], day: str) -> float | None:
+    """day 当日或之前最近一个汇率; 未启用汇率返回 1.0, 日期早于首条返回 None."""
+    if not fx_times:
+        return 1.0
+    k = bisect_right(fx_times, day) - 1
+    return fx_vals[k] if k >= 0 else None
+
+
 def build_ratio_series(
     frames: dict[str, pd.DataFrame],
     numerator: str,
@@ -449,25 +482,12 @@ def build_ratio_series(
     if missing:
         raise ValueError(f"比例线代码不在对比数据中: {', '.join(missing)}")
 
-    def _prepared(sym: str) -> pd.DataFrame:
-        df = frames[sym]
-        return resample_ohlc(df, period) if period != "daily" else clean_ohlc(df)
-
-    num, den = _prepared(numerator), _prepared(denominator)
+    num, den = _prepared_pair(frames, numerator, denominator, period)
     if num.empty or den.empty:
         raise ValueError("比例线代码无有效K线数据")
 
     den_times, den_vals = _close_rows(den)
-    fx_times: list[str] = []
-    fx_vals: list[float] = []
-    if fx_df is not None and not fx_df.empty:
-        fx_clean = fx_df.copy()
-        fx_clean["date"] = pd.to_datetime(fx_clean["date"], errors="coerce")
-        fx_clean["close"] = pd.to_numeric(fx_clean["close"], errors="coerce")
-        fx_clean = fx_clean.dropna(subset=["date", "close"])
-        fx_clean = fx_clean[fx_clean["close"] > 0]
-        if not fx_clean.empty:
-            fx_times, fx_vals = _close_rows(fx_clean)
+    fx_times, fx_vals = _fx_series(fx_df)
 
     raw: list[tuple[str, float]] = []
     for t, v in zip(num["date"].dt.strftime("%Y-%m-%d"), num["close"]):
@@ -476,13 +496,8 @@ def build_ratio_series(
         j = bisect_right(den_times, t) - 1
         if j < 0:
             continue
-        rate = 1.0
-        if fx_times:
-            k = bisect_right(fx_times, t) - 1
-            if k < 0:
-                continue
-            rate = fx_vals[k]
-        if rate <= 0:
+        rate = _fx_rate_at(fx_times, fx_vals, t)
+        if rate is None or rate <= 0:
             continue
         ratio = float(v) / (den_vals[j] * rate)
         if math.isfinite(ratio):
@@ -535,26 +550,14 @@ def build_ratio_ohlc(
     if missing:
         raise ValueError(f"比值K线代码不在数据中: {', '.join(missing)}")
 
-    def _prepared(sym: str) -> pd.DataFrame:
-        df = frames[sym]
-        return resample_ohlc(df, period) if period != "daily" else clean_ohlc(df)
-
-    num_rows = _ohlc_rows(_prepared(numerator))
-    den_rows = _ohlc_rows(_prepared(denominator))
+    num, den = _prepared_pair(frames, numerator, denominator, period)
+    num_rows = _ohlc_rows(num)
+    den_rows = _ohlc_rows(den)
     if not num_rows or not den_rows:
         raise ValueError("比值K线代码无有效K线数据")
 
     den_times = [r[0] for r in den_rows]
-    fx_times: list[str] = []
-    fx_vals: list[float] = []
-    if fx_df is not None and not fx_df.empty:
-        fx_clean = fx_df.copy()
-        fx_clean["date"] = pd.to_datetime(fx_clean["date"], errors="coerce")
-        fx_clean["close"] = pd.to_numeric(fx_clean["close"], errors="coerce")
-        fx_clean = fx_clean.dropna(subset=["date", "close"])
-        fx_clean = fx_clean[fx_clean["close"] > 0]
-        if not fx_clean.empty:
-            fx_times, fx_vals = _close_rows(fx_clean)
+    fx_times, fx_vals = _fx_series(fx_df)
 
     rows = []
     for t, o, h, lo, c in num_rows:
@@ -568,13 +571,8 @@ def build_ratio_ohlc(
             # 分子自身的日内振幅, 与比例线的「≤ 当日」口径一致
             _, _, _, _, d_close = den_rows[j]
             d_open = d_high = d_low = d_close
-        rate = 1.0
-        if fx_times:
-            k = bisect_right(fx_times, t) - 1
-            if k < 0:
-                continue
-            rate = fx_vals[k]
-        if rate <= 0:
+        rate = _fx_rate_at(fx_times, fx_vals, t)
+        if rate is None or rate <= 0:
             continue
         vals = (
             o / d_open / rate,

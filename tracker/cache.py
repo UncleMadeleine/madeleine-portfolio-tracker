@@ -84,6 +84,14 @@ def _connection():
         con.close()
 
 
+def _add_column(con, table: str, definition: str) -> None:
+    """旧库补列; ALTER 失败说明列已存在, 忽略."""
+    try:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+    except sqlite3.OperationalError:
+        pass
+
+
 def _create_schema(con) -> None:
     # WAL: 后台刷新线程写库时页面/CLI 仍可并发读, 避免「database is locked」
     # 被 _read_all 当成无缓存 → 重复回源。journal_mode 持久化在库文件里,
@@ -109,23 +117,14 @@ def _create_schema(con) -> None:
         )
         """
     )
-    # 旧库无 book_value/source 列: 补列 (ALTER 失败说明已存在, 忽略)
-    try:
-        con.execute("ALTER TABLE quotes ADD COLUMN book_value REAL")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        con.execute("ALTER TABLE quotes ADD COLUMN market_cap REAL")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        con.execute("ALTER TABLE quotes ADD COLUMN pe_dynamic REAL")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        con.execute("ALTER TABLE quotes ADD COLUMN source TEXT")
-    except sqlite3.OperationalError:
-        pass
+    # 旧库无 book_value/source 列: 补列
+    for definition in (
+        "book_value REAL",
+        "market_cap REAL",
+        "pe_dynamic REAL",
+        "source TEXT",
+    ):
+        _add_column(con, "quotes", definition)
     con.execute(
         """
         CREATE TABLE IF NOT EXISTS ohlc_cache (
@@ -160,37 +159,20 @@ def _create_schema(con) -> None:
         )
         """
     )
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS series_cache (
-            key TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            fetched_at REAL NOT NULL
+    # 三张 key/value JSON 缓存表 schema 相同, 按业务前缀独立清理:
+    # series_cache 存 (date, close) 序列; calendar_cache 存财经日历事件
+    # (g:<symbol> / cn:<period> / lp:<market>:<category>:<month>);
+    # json_cache 存估值快照 / 财报链接等结构化结果。
+    for table in ("series_cache", "calendar_cache", "json_cache"):
+        con.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {table} (
+                key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                fetched_at REAL NOT NULL
+            )
+            """
         )
-        """
-    )
-    # 财经日历 (财报/分红事件): key 前缀区分来源 (g:<symbol> 单票 / cn:<period> /
-    # lp:<market>:<category>:<month> 整批), 载荷均为 {"events": [...]}
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS calendar_cache (
-            key TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            fetched_at REAL NOT NULL
-        )
-        """
-    )
-    # 通用 JSON 快照缓存: 估值快照 / 财报链接等「结构化但非 DataFrame」结果。
-    # 与 series_cache 分开是为了按业务前缀独立清理, 且载荷不是 (date, close)。
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS json_cache (
-            key TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            fetched_at REAL NOT NULL
-        )
-        """
-    )
     # 数据源健康事件: 每次真实回源尝试一行 (缓存命中不记). 供 `tracker doctor`
     # 与「数据健康」页聚合成功率/耗时/最近失败; 与行情缓存同库但独立清理,
     # `cache clear` 不删它 —— 排障线索不该被「清缓存」顺手清掉。
@@ -215,25 +197,15 @@ def _create_schema(con) -> None:
         "CREATE INDEX IF NOT EXISTS idx_health_source "
         "ON health_events(source, kind, ts)"
     )
-    try:
-        con.execute("ALTER TABLE fundamentals ADD COLUMN market_cap REAL")
-    except sqlite3.OperationalError:
-        pass
     # 指标级「已确认」标记: NULL 既可能是「本次没取到」也可能是「取到了但没有」,
     # 只凭值无法区分。没有标记时, 只缓存到 BVPS 的旧行会挡住后续市值取数
     # (反之亦然), 6 小时内一直返回 None。
-    try:
-        con.execute(
-            "ALTER TABLE fundamentals ADD COLUMN book_value_checked INTEGER NOT NULL DEFAULT 0"
-        )
-    except sqlite3.OperationalError:
-        pass
-    try:
-        con.execute(
-            "ALTER TABLE fundamentals ADD COLUMN market_cap_checked INTEGER NOT NULL DEFAULT 0"
-        )
-    except sqlite3.OperationalError:
-        pass
+    for definition in (
+        "market_cap REAL",
+        "book_value_checked INTEGER NOT NULL DEFAULT 0",
+        "market_cap_checked INTEGER NOT NULL DEFAULT 0",
+    ):
+        _add_column(con, "fundamentals", definition)
     con.commit()
 
 

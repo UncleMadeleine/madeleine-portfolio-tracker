@@ -31,6 +31,7 @@ from . import prices
 from .deps import akshare as _ak
 from .symbols import Market, normalize, parse
 from .util import first_column as _column
+from .util import summarize_series
 from .util import with_timeout
 
 _PAIR_TTL = 3600  # 秒; AH 比价列表是低频参考数据
@@ -312,35 +313,25 @@ def calc_premium_series(
 
 def summarize_premium(df: pd.DataFrame) -> dict:
     """溢价率曲线摘要 (最新/区间涨跌/高低点/均值/分位)."""
-    if df is None or df.empty or "premium_pct" not in df.columns:
+    core = summarize_series(df, "premium_pct")
+    if not core:
         return {}
     d = df.dropna(subset=["premium_pct"]).sort_values("date")
-    if d.empty:
-        return {}
-    vals = d["premium_pct"].astype(float)
     last = d.iloc[-1]
-    first = d.iloc[0]
-    high_idx = vals.idxmax()
-    low_idx = vals.idxmin()
-
-    def _date(i) -> str:
-        return pd.Timestamp(d.loc[i, "date"]).strftime("%Y-%m-%d")
-
-    last_premium = float(last["premium_pct"])
     return {
-        "bars": int(len(d)),
-        "first_date": pd.Timestamp(first["date"]).strftime("%Y-%m-%d"),
-        "last_date": pd.Timestamp(last["date"]).strftime("%Y-%m-%d"),
-        "last_premium": last_premium,
-        "first_premium": float(first["premium_pct"]),
-        "change_pp": last_premium - float(first["premium_pct"]),
-        "mean": float(vals.mean()),
-        "median": float(vals.median()),
-        "high": float(vals.max()),
-        "high_date": _date(high_idx),
-        "low": float(vals.min()),
-        "low_date": _date(low_idx),
-        "percentile": float((vals <= last_premium).mean() * 100.0),
+        "bars": core["bars"],
+        "first_date": core["first_date"],
+        "last_date": core["last_date"],
+        "last_premium": core["latest"],
+        "first_premium": core["first"],
+        "change_pp": core["change"],
+        "mean": core["mean"],
+        "median": core["median"],
+        "high": core["high"],
+        "high_date": core["high_date"],
+        "low": core["low"],
+        "low_date": core["low_date"],
+        "percentile": core["percentile"],
         "a_close": float(last["a_close"]),
         "h_close": float(last["h_close"]),
         "fx_rate": float(last["fx_rate"]),

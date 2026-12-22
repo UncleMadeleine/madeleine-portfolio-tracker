@@ -134,7 +134,10 @@ def _conflict(
     }
 
 
-def _sync_state(
+def _record_sync(
+    cfg: dict,
+    state: dict,
+    name: str,
     st: dict,
     *,
     etag: str | None,
@@ -142,6 +145,7 @@ def _sync_state(
     remote_sha: str | None,
     now: float,
 ) -> None:
+    """写入单文件同步状态并落盘 (pull/push/_push_conflict 共用)."""
     st["etag"] = etag
     st["local_sha256"] = local_sha
     if remote_sha is not None:
@@ -152,6 +156,8 @@ def _sync_state(
     st.pop("last_error", None)
     st.pop("last_error_at", None)
     st.pop("remote_missing", None)
+    state["files"][name] = st
+    _save_state(cfg, state)
 
 
 # ---------------------------------------------------------------------------
@@ -225,31 +231,39 @@ def pull(
         remote_etag = resp_headers.get("ETag")
         st.pop("remote_missing", None)
 
-        local = lp.read_bytes() if lp.exists() else None
-        if local is None:
+        def _take_remote(action: str, archived=None) -> dict:
             _atomic_write(lp, remote)
-            _sync_state(
+            _record_sync(
+                cfg,
+                state,
+                name,
                 st,
                 etag=remote_etag,
                 local_sha=remote_sha,
                 remote_sha=remote_sha,
                 now=now,
             )
-            state["files"][name] = st
-            _save_state(cfg, state)
-            return {"name": name, "action": "pulled", "path": str(lp)}
+            out = {"name": name, "action": action, "path": str(lp)}
+            if archived is not None:
+                out["archived"] = str(archived)
+            return out
+
+        local = lp.read_bytes() if lp.exists() else None
+        if local is None:
+            return _take_remote("pulled")
 
         local_sha = _sha(local)
         if local_sha == remote_sha:
-            _sync_state(
+            _record_sync(
+                cfg,
+                state,
+                name,
                 st,
                 etag=remote_etag,
                 local_sha=local_sha,
                 remote_sha=remote_sha,
                 now=now,
             )
-            state["files"][name] = st
-            _save_state(cfg, state)
             return {"name": name, "action": "unchanged"}
 
         # 已有未解决冲突: 只有远端又变了才重新存档/告警, 否则静默返回冲突,
@@ -287,55 +301,15 @@ def pull(
         local_dirty = st.get("local_sha256") != local_sha
 
         if not local_dirty:
-            _atomic_write(lp, remote)
-            _sync_state(
-                st,
-                etag=remote_etag,
-                local_sha=remote_sha,
-                remote_sha=remote_sha,
-                now=now,
-            )
-            state["files"][name] = st
-            _save_state(cfg, state)
-            return {"name": name, "action": "pulled", "path": str(lp)}
+            return _take_remote("pulled")
 
         if force:
             archived = _archive(name, "local", local)
-            _atomic_write(lp, remote)
-            _sync_state(
-                st,
-                etag=remote_etag,
-                local_sha=remote_sha,
-                remote_sha=remote_sha,
-                now=now,
-            )
-            state["files"][name] = st
-            _save_state(cfg, state)
-            return {
-                "name": name,
-                "action": "pulled-forced",
-                "path": str(lp),
-                "archived": str(archived),
-            }
+            return _take_remote("pulled-forced", archived)
 
         if cfg["conflict"] == "remote-wins":
             archived = _archive(name, "local", local)
-            _atomic_write(lp, remote)
-            _sync_state(
-                st,
-                etag=remote_etag,
-                local_sha=remote_sha,
-                remote_sha=remote_sha,
-                now=now,
-            )
-            state["files"][name] = st
-            _save_state(cfg, state)
-            return {
-                "name": name,
-                "action": "pulled-remote-wins",
-                "path": str(lp),
-                "archived": str(archived),
-            }
+            return _take_remote("pulled-remote-wins", archived)
 
         # keep-local: 保留本地, 远端存档, 等用户 pull --force / push --force
         archived = _archive(name, "remote", remote)
@@ -413,15 +387,16 @@ def push(
         now = time.time()
         if status in (200, 201, 204):
             etag = resp_headers.get("ETag") or st.get("etag")
-            _sync_state(
+            _record_sync(
+                cfg,
+                state,
+                name,
                 st,
                 etag=etag,
                 local_sha=local_sha,
                 remote_sha=local_sha,
                 now=now,
             )
-            state["files"][name] = st
-            _save_state(cfg, state)
             return {"name": name, "action": "pushed", "path": str(lp)}
 
         if status in (412, 428):
@@ -486,14 +461,16 @@ def _push_conflict(
         )
         if status in (200, 201, 204):
             st = state["files"].setdefault(name, {})
-            _sync_state(
+            _record_sync(
+                cfg,
+                state,
+                name,
                 st,
                 etag=resp_headers.get("ETag"),
                 local_sha=local_sha,
                 remote_sha=local_sha,
                 now=now,
             )
-            _save_state(cfg, state)
             return {"name": name, "action": "pushed", "path": str(lp)}
         return _offline(
             cfg,
@@ -523,14 +500,16 @@ def _push_conflict(
     remote_sha = _sha(remote)
     if remote_sha == local_sha:
         st = state["files"].setdefault(name, {})
-        _sync_state(
+        _record_sync(
+            cfg,
+            state,
+            name,
             st,
             etag=resp_headers.get("ETag"),
             local_sha=local_sha,
             remote_sha=remote_sha,
             now=now,
         )
-        _save_state(cfg, state)
         return {"name": name, "action": "unchanged"}
 
     archived = _archive(name, "remote", remote)
@@ -543,14 +522,16 @@ def _push_conflict(
     if cfg["conflict"] == "remote-wins":
         archived_local = _archive(name, "local", local)
         _atomic_write(lp, remote)
-        _sync_state(
+        _record_sync(
+            cfg,
+            state,
+            name,
             st,
             etag=resp_headers.get("ETag"),
             local_sha=remote_sha,
             remote_sha=remote_sha,
             now=now,
         )
-        _save_state(cfg, state)
         return {
             "name": name,
             "action": "pulled-remote-wins",

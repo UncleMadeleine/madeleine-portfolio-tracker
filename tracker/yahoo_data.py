@@ -21,7 +21,7 @@ import sys
 import pandas as pd
 
 from .deps import yfinance as _yf
-from .util import finite_float, with_timeout
+from .util import finite_float, normalize_dates, with_timeout
 
 
 def reset_yfinance_response_cache(*, collect: bool = False) -> bool:
@@ -113,10 +113,7 @@ def history(
     df = df.rename(columns=str.lower).reset_index()
     date_col = "date" if "date" in df.columns else df.columns[0]
     df = df.rename(columns={date_col: "date"})
-    dates = pd.to_datetime(df["date"], errors="coerce")
-    if getattr(dates.dt, "tz", None) is not None:
-        dates = dates.dt.tz_localize(None)
-    df["date"] = dates
+    df["date"] = normalize_dates(df["date"])
     df = df.dropna(subset=["date", "close"])
     keep = [c for c in _OHLC_COLUMNS if c in df.columns]
     if ensure_volume and "volume" not in keep:

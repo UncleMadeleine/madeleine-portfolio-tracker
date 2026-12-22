@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
+
+from .util import parse_date_loose
 
 _CN_DISCLOSURE_GRACE_DAYS = 30
 # 候选报表期的回看范围: 年报截止日距期末最长 120 天 + 30 天宽限 = 150 天,
@@ -142,25 +144,10 @@ def _age_of(fetched_at) -> float:
     return max(0.0, time.time() - ts)
 
 
-
-
 def _to_date(v) -> date | None:
-    """yfinance calendar 值 → date; 列表/日期/datetime/字符串统一处理."""
-    if isinstance(v, datetime):
-        if v != v:  # pandas NaT: NaT.date() 仍是 NaT, 不能让比较阶段抛 TypeError
-            return None
-        return v.date()
-    if isinstance(v, date):
-        return v
-    s = str(v or "").strip()[:10]
-    if not s:
-        return None
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(s, fmt).date()
-        except ValueError:
-            continue
-    return None
+    """yfinance calendar 值 → date; 日期/datetime/字符串统一处理."""
+    return parse_date_loose(v)
+
 
 def _window_rows(
     evs: list[dict], start: date, end: date, source: str | None = None,

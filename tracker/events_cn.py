@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date
 
 from .symbols import parse
+from .util import parse_date_loose
 
 
 def _cn_code_to_yahoo(code: str) -> str | None:
@@ -28,24 +29,7 @@ def _cn_code_to_yahoo(code: str) -> str | None:
 
 def _pd_date(v) -> date | None:
     """pandas Timestamp / NaT / str 'YYYY-MM-DD' → date (脏输入容错)."""
-    if v is None or isinstance(v, bool):
-        return None
-    if isinstance(v, datetime):
-        if v != v:  # NaT
-            return None
-        return v.date()
-    if isinstance(v, date):
-        return v
-    s = str(v).strip()
-    if not s or s.lower() in ("nat", "nan", "none"):
-        return None
-    s = s[:10]
-    for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
-        try:
-            return datetime.strptime(s, fmt).date()
-        except ValueError:
-            continue
-    return None
+    return parse_date_loose(v)
 
 
 def _cn_num(v) -> str | None:

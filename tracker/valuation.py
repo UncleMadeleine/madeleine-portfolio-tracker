@@ -47,6 +47,7 @@ from .util import first_column as _column
 from .util import non_negative_float as _non_negative
 from .util import positive_float as _positive
 from .util import prune_ttl_cache
+from .util import summarize_series
 from .util import with_timeout
 
 #: 最新快照缓存 (秒); 估值倍数是低频报表数据, 6h 足够
@@ -961,33 +962,4 @@ def fetch_history(
 
 def summarize_history(df: pd.DataFrame, value_col: str = "value") -> dict:
     """历史估值摘要 (最新/均值/中位数/高低点/分位)."""
-    if df is None or df.empty or value_col not in df.columns:
-        return {}
-    d = df.dropna(subset=[value_col]).sort_values("date")
-    if d.empty:
-        return {}
-    vals = d[value_col].astype(float)
-    last = d.iloc[-1]
-    first = d.iloc[0]
-    high_idx = vals.idxmax()
-    low_idx = vals.idxmin()
-
-    def _date(i) -> str:
-        return pd.Timestamp(d.loc[i, "date"]).strftime("%Y-%m-%d")
-
-    latest = float(last[value_col])
-    return {
-        "bars": int(len(d)),
-        "first_date": pd.Timestamp(first["date"]).strftime("%Y-%m-%d"),
-        "last_date": pd.Timestamp(last["date"]).strftime("%Y-%m-%d"),
-        "latest": latest,
-        "first": float(first[value_col]),
-        "change": latest - float(first[value_col]),
-        "mean": float(vals.mean()),
-        "median": float(vals.median()),
-        "high": float(vals.max()),
-        "high_date": _date(high_idx),
-        "low": float(vals.min()),
-        "low_date": _date(low_idx),
-        "percentile": float((vals <= latest).mean() * 100.0),
-    }
+    return summarize_series(df, value_col)

@@ -9,6 +9,7 @@ import pandas as pd
 from .. import prices
 from ..paths import var_dir
 from ..symbols import parse
+from ..util import normalize_dates
 from ._common import _finish_with_error
 from ._kline_common import output_kline
 
@@ -60,10 +61,7 @@ def _fetch_ohlc(args, symbol: str):
 
 def _naive_min_date(df: pd.DataFrame) -> pd.Timestamp:
     """DataFrame 日期列最小值 (剥掉时区; 下游 get_fx_history 只接受日期)."""
-    s = pd.to_datetime(df["date"], errors="coerce")
-    if getattr(s.dt, "tz", None) is not None:
-        s = s.dt.tz_localize(None)
-    return s.min()
+    return normalize_dates(df["date"]).min()
 
 
 def _cmd_ratio_kline(args, p, df) -> None:

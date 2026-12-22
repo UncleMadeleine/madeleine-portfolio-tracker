@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import Future, InvalidStateError
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 #: with_timeout 同时存活的守护线程上限. 阻塞型第三方调用超时后线程无法被
@@ -192,6 +192,71 @@ def normalize_dates(values):
     else:
         clean = pd.Series(values).map(_strip_tz)
     return pd.to_datetime(clean, errors="coerce")
+
+
+def summarize_series(df, value_col: str = "value") -> dict:
+    """日期序列摘要 (最新/区间变化/高低点/均值/中位数/分位).
+
+    供估值历史摘要与 A/H 溢价摘要共用; pandas 惰性导入保持 CLI 冷启动轻量。
+    """
+    import pandas as pd
+
+    if df is None or df.empty or value_col not in df.columns:
+        return {}
+    d = df.dropna(subset=[value_col]).sort_values("date")
+    if d.empty:
+        return {}
+    vals = d[value_col].astype(float)
+    last = d.iloc[-1]
+    first = d.iloc[0]
+    high_idx = vals.idxmax()
+    low_idx = vals.idxmin()
+
+    def _date(i) -> str:
+        return pd.Timestamp(d.loc[i, "date"]).strftime("%Y-%m-%d")
+
+    latest = float(last[value_col])
+    first_val = float(first[value_col])
+    return {
+        "bars": int(len(d)),
+        "first_date": pd.Timestamp(first["date"]).strftime("%Y-%m-%d"),
+        "last_date": pd.Timestamp(last["date"]).strftime("%Y-%m-%d"),
+        "latest": latest,
+        "first": first_val,
+        "change": latest - first_val,
+        "mean": float(vals.mean()),
+        "median": float(vals.median()),
+        "high": float(vals.max()),
+        "high_date": _date(high_idx),
+        "low": float(vals.min()),
+        "low_date": _date(low_idx),
+        "percentile": float((vals <= latest).mean() * 100.0),
+    }
+
+
+def parse_date_loose(value: object) -> date | None:
+    """date/datetime/pandas Timestamp/NaT/'YYYY-MM-DD'/'YYYY/MM/DD' → date.
+
+    脏输入 (None/NaT/空串/非法日期/布尔) 返回 None, 不抛异常。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, datetime):
+        if value != value:  # pandas NaT
+            return None
+        return value.date()
+    if isinstance(value, date):
+        return value
+    s = str(value).strip()
+    if not s or s.lower() in ("nat", "nan", "none"):
+        return None
+    s = s[:10]
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def canonical_or_upper(raw: object) -> str:

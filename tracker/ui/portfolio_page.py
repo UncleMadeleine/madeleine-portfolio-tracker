@@ -152,12 +152,6 @@ def _post_import() -> None:
     _clear_quote_caches()
 
 
-
-
-
-
-
-
 def _stage_delete_holdings() -> None:
     """删除按钮 on_click: 把本行选中代码暂存, 供下一次脚本 run 弹确认框.
 
@@ -570,9 +564,6 @@ def _render_pending_delete_dialogs() -> None:
     pending_watchlist = st.session_state.get("_delete_watchlist_pending")
     if pending_watchlist:
         _confirm_delete_watchlist(list(pending_watchlist))
-
-
-
 
 
 # 净值走势可选区间: label → 回看自然日数 (None = 全部)

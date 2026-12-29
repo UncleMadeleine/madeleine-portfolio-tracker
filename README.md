@@ -864,6 +864,7 @@ python -m tracker.cli snapshot
 | `password_env` | `TRACKER_WEBDAV_PASSWORD` | 密码环境变量名；设置后优先于 `password` |
 | `username_env` | `""` | 用户名环境变量名（可选） |
 | `timeout` | `15` | 单次 HTTP 超时（秒） |
+| `retries` | `1` | 只读请求（GET/HEAD）遇超时/TLS 抖动时的重试次数；写请求不自动重试 |
 | `verify_ssl` | `true` | 自签证书内网 NAS 可设为 `false` |
 | `poll_interval` | `30` | 自动拉取最小间隔（秒）；避免 Streamlit 每次交互都打远端 |
 | `conflict` | `keep-local` | 两端都改过时：`keep-local`=保留本地并归档远端；`remote-wins`=远端覆盖本地并归档本地 |

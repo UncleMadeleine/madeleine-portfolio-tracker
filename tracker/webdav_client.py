@@ -39,6 +39,9 @@ DEFAULTS: dict = {
     "password_env": "TRACKER_WEBDAV_PASSWORD",
     "username_env": "",
     "timeout": 15.0,
+    # GET/HEAD 等只读请求遇网络层失败/超时的重试次数 (不含首次);
+    # 写请求不重试, 避免超时后重放条件 PUT 引入冲突语义。
+    "retries": 1,
     "verify_ssl": True,
     # 自动拉取的最小间隔 (秒): Streamlit 每次交互都会 load, 不能每次都打远端
     "poll_interval": 30.0,
@@ -122,6 +125,10 @@ def load_config(explicit: str | Path | None = None) -> dict:
         cfg["timeout"] = max(1.0, float(cfg.get("timeout") or 15.0))
     except (TypeError, ValueError):
         cfg["timeout"] = 15.0
+    try:
+        cfg["retries"] = max(0, int(cfg.get("retries", 1)))
+    except (TypeError, ValueError):
+        cfg["retries"] = 1
     try:
         cfg["poll_interval"] = max(0.0, float(cfg.get("poll_interval") or 0.0))
     except (TypeError, ValueError):
@@ -212,16 +219,27 @@ def _request(
     context = None
     if url.lower().startswith("https://") and not cfg.get("verify_ssl", True):
         context = ssl._create_unverified_context()  # noqa: SLF001 - 显式关闭校验
-    try:
-        with urllib.request.urlopen(  # noqa: S310 - 用户显式配置的 WebDAV 地址
-            req, timeout=cfg.get("timeout", 15.0), context=context
-        ) as resp:
-            return resp.status, resp.headers, resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.headers, e.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
-        reason = getattr(e, "reason", e)
-        raise WebDAVUnavailable(f"无法访问 WebDAV {url}: {reason}") from e
+    # 只读请求可安全重试; PUT 等条件写请求超时后服务端可能已落盘, 重放会与
+    # If-Match/If-None-Match 冲突, 因此不自动重试。
+    attempts = 1
+    if str(method).upper() in ("GET", "HEAD", "PROPFIND"):
+        attempts += max(0, int(cfg.get("retries", DEFAULTS["retries"])))
+    last_err: WebDAVUnavailable | None = None
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - 用户显式配置的 WebDAV 地址
+                req, timeout=cfg.get("timeout", 15.0), context=context
+            ) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            last_err = WebDAVUnavailable(f"无法访问 WebDAV {url}: {reason}")
+            if attempt + 1 < attempts:
+                time.sleep(0.5 * (attempt + 1))
+    assert last_err is not None
+    raise last_err
 
 
 def _ensure_collection(cfg: dict) -> None:

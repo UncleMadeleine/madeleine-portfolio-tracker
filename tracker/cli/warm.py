@@ -10,6 +10,8 @@ CLI 每次执行只按需回源; 需要常驻保温时用本子命令 (不依赖
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from datetime import datetime
 
@@ -96,6 +98,24 @@ def _warm_kwargs(args) -> dict:
     }
 
 
+#: 单轮预热硬超时 (秒): 正常一轮 140-260s; 超时说明某个源调用挂死,
+#: 直接退出进程交给 systemd restart, 避免保温线程无限期卡住且 systemd
+#: 仍显示 active。可通过 env TRACKER_WARM_CYCLE_TIMEOUT 调整。
+DEFAULT_WARM_CYCLE_TIMEOUT = 900.0
+
+
+def _cycle_timeout_seconds() -> float:
+    raw = os.environ.get("TRACKER_WARM_CYCLE_TIMEOUT", "")
+    if raw.strip():
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_WARM_CYCLE_TIMEOUT
+
+
 def _run_resident(args, kwargs: dict) -> None:
     """常驻保温: 启动先预热一次, 之后每 interval 秒检查一次.
 
@@ -115,12 +135,26 @@ def _run_resident(args, kwargs: dict) -> None:
             waiting = True
         time.sleep(30)
 
+    from ..util import with_timeout
+
     interval = int(args.interval)
+    cycle_timeout = _cycle_timeout_seconds()
     try:
         while True:
             at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             try:
-                result = warm.warm_once(**kwargs)
+                result = with_timeout(warm.warm_once, cycle_timeout, **kwargs)
+            except TimeoutError:
+                # 阻塞型第三方调用超时后线程无法强杀; ThreadPoolExecutor
+                # 非守护线程还会拖住正常退出。必须 os._exit 让 systemd
+                # (Restart=on-failure) 拉起干净进程。
+                print(
+                    f"[{at}] ⚠ 预热超时 (>{cycle_timeout:g}s), "
+                    "强制退出进程等待重启",
+                    flush=True,
+                )
+                sys.stderr.flush()
+                os._exit(1)
             except Exception as e:  # noqa: BLE001 - 常驻进程不因单轮失败退出
                 result = {"error": f"{type(e).__name__}: {e}"}
                 if args.json:

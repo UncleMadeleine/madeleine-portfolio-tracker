@@ -26,6 +26,7 @@ TTM 股息率: ``fetch_dividend_yields`` 走 calc_indexes(DividendRatioTtm),
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -43,6 +44,7 @@ from .symbol_migrations import migrate_symbol
 from .util import finite_float as _f
 from .util import non_negative_float as _non_negative
 from .util import positive_float as _positive
+from .util import with_timeout
 
 # 用户真实配置落数据目录 (源码树即仓库根; pip 安装后 ~/.tracker/longport.json);
 # 模板随包分发, env LONGPORT_CONFIG 优先于两者
@@ -56,6 +58,16 @@ _FALLBACK: dict = {
 
 # 长桥单次 quote/static 请求上限 500; 保守分批避开边界
 _BATCH = 200
+
+#: 单次 SDK 阻塞调用硬超时 (秒). 长桥长连接/重连在 TCP 半开或服务端无响应时
+#: 可无限挂起; 不设超时会把整个 warm 周期/页面请求拖死 (曾卡住 >5 小时).
+#: 正常 quote/static/历史请求 1-3s 返回; 15s 足够且超时后快速降级下一数据源。
+try:
+    _RPC_TIMEOUT = max(1.0, float(os.environ.get("TRACKER_LONGPORT_TIMEOUT", "15") or 15))
+except ValueError:
+    _RPC_TIMEOUT = 15.0
+#: close() 也可能卡在死连接上; 清理超时不应反向拖住主流程
+_CLOSE_TIMEOUT = 3.0
 
 _UNAVAILABLE_TTL = 60.0
 _quote_ctx = None
@@ -350,8 +362,8 @@ def _close_ctx(ctx) -> None:
     close = getattr(ctx, "close", None)
     if callable(close):
         try:
-            close()
-        except Exception:  # noqa: BLE001 - 清理失败不掩盖上层错误
+            with_timeout(close, _CLOSE_TIMEOUT)
+        except Exception:  # noqa: BLE001 - 清理失败/超时不掩盖上层错误
             pass
 
 
@@ -363,24 +375,42 @@ def _drop_quote_ctx() -> None:
     _close_ctx(old)
 
 
+def _note_rpc_timeout() -> None:
+    """记录 RPC 超时冷却: 后续调用 TTL 内快速降级, 不再制造阻塞线程."""
+    global _unavailable
+    with _lock:
+        _unavailable = (f"RPC 超时 (>{_RPC_TIMEOUT:g}s)", time.time())
+
+
 def _ctx_call(fn, *args, cfg: dict | None = None, **kwargs):
-    """带死连接重连的 ctx 调用: 首次异常丢弃缓存连接重建一次再试。
+    """带死连接重连的 ctx 调用: 每次阻塞调用硬超时; 非超时异常重建一次再试.
 
     长连接被服务端/网络断开后, SDK 的 QuoteContext 不暴露 isConnected(),
-    死连接上再调用只会持续报错 —— 必须在调用层重建。
+    死连接上再调用只会持续报错 —— 必须在调用层重建。但 SDK 调用可能卡在
+    TCP 半开/服务端无响应 (无超时), 因此每次调用放在守护线程中限时等待;
+    超时后丢弃连接并进入短冷却, 由上层立即降级其它数据源。
     """
     with _call_lock:
         ctx = _get_quote_ctx(cfg)
         if ctx is None:
             raise RuntimeError(unavailable_reason() or "长桥连接不可用")
         try:
-            return fn(ctx, *args, **kwargs)
+            return with_timeout(fn, _RPC_TIMEOUT, ctx, *args, **kwargs)
+        except TimeoutError:
+            _drop_quote_ctx()
+            _note_rpc_timeout()
+            raise
         except Exception:
             _drop_quote_ctx()
             ctx = _get_quote_ctx(cfg)
             if ctx is None:
                 raise
-            return fn(ctx, *args, **kwargs)
+            try:
+                return with_timeout(fn, _RPC_TIMEOUT, ctx, *args, **kwargs)
+            except TimeoutError:
+                _drop_quote_ctx()
+                _note_rpc_timeout()
+                raise
 
 
 def _get_quote_ctx(cfg: dict | None = None):
@@ -394,11 +424,17 @@ def _get_quote_ctx(cfg: dict | None = None):
             _unavailable = None
         try:
             api = _sdk()
-            ctx = api.QuoteContext(build_config(cfg))
+            ctx = with_timeout(
+                lambda: api.QuoteContext(build_config(cfg)), _RPC_TIMEOUT
+            )
             _quote_ctx = ctx
             return ctx
         except Exception as e:  # noqa: BLE001 - 可选增强: 失败降级并 TTL 防抖
-            _unavailable = (f"{type(e).__name__}: {e}"[:200], time.time())
+            if isinstance(e, TimeoutError):
+                reason = f"连接超时 (>{_RPC_TIMEOUT:g}s)"
+            else:
+                reason = f"{type(e).__name__}: {e}"
+            _unavailable = (reason[:200], time.time())
             return None
 
 

@@ -119,6 +119,54 @@ _no_data_until: float = 0.0
 _IBKR_BAD_CONTRACT_TTL = 6 * 3600.0
 _bad_contracts_until: dict[str, float] = {}
 
+# 同一 IBKR 账号在另一终端/设备开启实时行情会话时, reqTickers 会逐合约报
+# Error 10197 ("No market data during competing live session"): 继续发剩余块
+# 只会重复上百条日志并空等块超时。检测到后停止本轮 IBKR 取数并冷却, 由后续
+# 数据源无缝接管 (外部会话退出后冷却结束自动恢复)。
+_COMPETING_ERROR_CODE = 10197
+_COMPETING_COOLDOWN = 300.0
+_competing_until = 0.0
+_ib_noise_filter_installed = False
+
+
+class _CompetingSessionLogFilter(logging.Filter):
+    """吞掉 ib_async 逐合约重复的 10197 日志, 由 _watch_ib_error 汇总成一条."""
+
+    def filter(self, record) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001 - 日志格式化失败不拦截
+            return True
+        return "No market data during competing live session" not in msg
+
+
+def _install_ib_noise_filter() -> None:
+    global _ib_noise_filter_installed
+    if _ib_noise_filter_installed:
+        return
+    _ib_noise_filter_installed = True
+    logging.getLogger("ib_async.wrapper").addFilter(_CompetingSessionLogFilter())
+
+
+def _watch_ib_error(reqId, errorCode, errorString, contract) -> None:
+    """长期错误监听: 竞争会话 (10197) 触发冷却, 避免逐合约刷屏/空等."""
+    global _competing_until
+    try:
+        code = int(errorCode)
+    except (TypeError, ValueError):
+        return
+    if code != _COMPETING_ERROR_CODE:
+        return
+    now = time.time()
+    first = now >= _competing_until
+    _competing_until = max(_competing_until, now + _COMPETING_COOLDOWN)
+    if first:
+        logger.warning(
+            "IBKR 检测到竞争实时行情会话 (Error 10197), "
+            "暂停 IBKR 取数 %.0fs 并回退其它数据源",
+            _COMPETING_COOLDOWN,
+        )
+
 # 历史K线分块: IBKR 1 日K单次请求上限 365 D (超限直接拒单, 进而静默回落
 # yfinance), 5 年 (60 个月) 区间必须按此宽度分块从 end 往回拼。endDateTime
 # 含当日, 故每块回退 (窗口宽+1) 天, 块间天然无重叠; 仍按 date 去重兜底。
@@ -158,8 +206,9 @@ def load_config(path: str | Path | None = None) -> dict:
 
 def _clear_session_guards() -> None:
     """清空与连接/账户绑定的进程内失败冷却."""
-    global _no_data_until
+    global _no_data_until, _competing_until
     _no_data_until = 0.0
+    _competing_until = 0.0
     _bad_contracts_until.clear()
     with _fx_fail_lock:
         _fx_fail_until.clear()
@@ -294,6 +343,7 @@ def _get_client_locked(cfg: dict):
                 _sink.append(str(errorString or "client id already in use"))
 
         try:
+            _install_ib_noise_filter()
             m = _ib_module()
             ib = m.IB()
             ib.errorEvent += _on_ib_error
@@ -311,6 +361,7 @@ def _get_client_locked(cfg: dict):
                 _mode_port(cfg),
                 **kwargs,
             )
+            ib.errorEvent += _watch_ib_error
             # ib_async 默认 RequestTimeout=0 (无超时): reqTickers 对不返回的合约
             # 会永久挂起并拖死页面。统一给所有阻塞请求上硬超时。
             ib.RequestTimeout = _IBKR_CHUNK_TIMEOUT
@@ -611,6 +662,12 @@ def get_quotes_ibkr(
     with _io_lock:
         # 刚检测过「连上但零行情」(无订阅): TTL 内跳过, 不重复白等块超时
         now = time.time()
+        if now < _competing_until:
+            return (
+                {},
+                "IBKR 检测到竞争实时行情会话 (Error 10197), 冷却中, "
+                "已回退默认数据源",
+            )
         if now < _no_data_until:
             return {}, "暂无行情数据 (刚检测过, 稍后自动重试), 已回退默认数据源"
         # 已知 IBKR 合约库查无此代码 (Error 200): 冷却期内不再每轮重试
@@ -640,6 +697,15 @@ def get_quotes_ibkr(
             )
             qualified_total += chunk_stats.get("qualified", 0)
             quotes.update(got)
+            if time.time() < _competing_until:
+                exhausted = False
+                if not quotes:
+                    return (
+                        {},
+                        "IBKR 检测到竞争实时行情会话 (Error 10197), "
+                        "已回退默认数据源",
+                    )
+                break
             if got:
                 empty_streak = 0
                 wasted = 0.0

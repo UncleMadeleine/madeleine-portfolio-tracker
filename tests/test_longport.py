@@ -1120,3 +1120,39 @@ def test_positions_to_rows_cross_currency_migration_drops_old_cost():
     assert rows[0]["avg_cost"] is None
     assert rows[0]["currency"] == "BRL"
     assert any("跨币种迁移" in s and "USD→BRL" in s for s in skipped)
+
+
+def test_ctx_call_hard_timeout_and_cooldown(monkeypatch):
+    """SDK 阻塞调用不得无限挂起: 超时后丢弃连接并进入短冷却快速降级."""
+    import threading
+
+    gate = threading.Event()
+    closed = []
+
+    class SlowCtx:
+        def quote(self, syms):
+            gate.wait(2)
+            return []
+
+        def close(self):
+            closed.append(True)
+
+    lp._quote_ctx = SlowCtx()
+    lp._unavailable = None
+    monkeypatch.setattr(lp, "_RPC_TIMEOUT", 0.05)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            lp._ctx_call(lambda c, syms: c.quote(syms), ["AAPL.US"])
+        assert time.monotonic() - t0 < 1.0
+        assert lp._quote_ctx is None and closed
+        assert "超时" in (lp.unavailable_reason() or "")
+
+        t1 = time.monotonic()
+        with pytest.raises(RuntimeError, match="超时"):
+            lp._ctx_call(lambda c: c.quote(["AAPL.US"]))
+        assert time.monotonic() - t1 < 0.5
+    finally:
+        gate.set()
+        lp._quote_ctx = None
+        lp._unavailable = None

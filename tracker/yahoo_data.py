@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 
 import pandas as pd
@@ -55,6 +56,34 @@ def reset_yfinance_response_cache(*, collect: bool = False) -> bool:
 
         gc.collect()
     return True
+
+
+class _Fundamentals404Filter(logging.Filter):
+    """过滤 yfinance 对 ETF/无基本面标的重复打印的 404 日志。
+
+    yfinance 在 hide_exceptions 模式下会把每个 ``HTTP Error 404: ... No
+    fundamentals data found for symbol: X`` 直接当 ERROR 输出; 这些是正常
+    结果 (例如 GLD/SGOV 等 ETF 无 fundamentals), 不属于取数故障, 逐轮刷屏
+    会淹没真实报错。
+    """
+
+    def filter(self, record) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:  # noqa: BLE001 - 格式化失败不拦截
+            return True
+        if "HTTP Error 404" in msg and "No fundamentals data found" in msg:
+            return False
+        return True
+
+
+def _install_yfinance_log_filter() -> None:
+    logger = logging.getLogger("yfinance")
+    if any(getattr(f, "_tracker_fundamentals_404", False) for f in logger.filters):
+        return
+    flt = _Fundamentals404Filter()
+    flt._tracker_fundamentals_404 = True
+    logger.addFilter(flt)
 
 
 #: 历史K线单码请求硬超时 (yfinance 内部可能重试/半开连接)
@@ -124,6 +153,7 @@ def history(
 
 def info(symbol: str) -> dict:
     """单代码 ``Ticker.get_info()`` 原始快照 (空响应返回 {})."""
+    _install_yfinance_log_filter()
     try:
         return _yf().Ticker(symbol).get_info() or {}
     finally:

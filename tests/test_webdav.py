@@ -409,3 +409,59 @@ def test_custom_portfolio_path_is_not_pushed(monkeypatch, tmp_path, dav_server):
     other = tmp_path / "backup.json"
     storage.save_portfolio({"holdings": [{"symbol": "MSFT"}]}, other)
     assert "portfolio.json" not in dav_server.files
+
+
+def test_read_requests_retry_transient_network_errors(monkeypatch):
+    from tracker import webdav_client as wc
+
+    calls = []
+    cfg = {"timeout": 1, "retries": 2, "verify_ssl": True}
+
+    class _Resp:
+        status = 200
+        headers = {}
+
+        def read(self):
+            return b"ok"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _flaky_urlopen(req, timeout=None, context=None):
+        calls.append(req.get_method())
+        if len(calls) < 3:
+            raise TimeoutError("The handshake operation timed out")
+        return _Resp()
+
+    monkeypatch.setattr(wc.urllib.request, "urlopen", _flaky_urlopen)
+    monkeypatch.setattr(wc.time, "sleep", lambda s: None)
+    status, _headers, body = wc._request(
+        "GET", "https://example.test/dav/portfolio.json", cfg
+    )
+    assert (status, body) == (200, b"ok")
+    assert calls == ["GET", "GET", "GET"]
+
+
+def test_write_requests_are_not_retried(monkeypatch):
+    from tracker import webdav_client as wc
+
+    calls = []
+    cfg = {"timeout": 1, "retries": 2, "verify_ssl": True}
+
+    def _fail(req, timeout=None, context=None):
+        calls.append(req.get_method())
+        raise TimeoutError("The handshake operation timed out")
+
+    monkeypatch.setattr(wc.urllib.request, "urlopen", _fail)
+    monkeypatch.setattr(wc.time, "sleep", lambda s: None)
+    with pytest.raises(wc.WebDAVUnavailable):
+        wc._request(
+            "PUT",
+            "https://example.test/dav/portfolio.json",
+            cfg,
+            data=b"{}",
+        )
+    assert calls == ["PUT"]

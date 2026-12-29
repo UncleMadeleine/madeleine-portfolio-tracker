@@ -591,3 +591,43 @@ def test_warm_once_releases_yfinance_response_cache(monkeypatch):
         include_calendar=False,
     )
     assert calls and calls[0]["collect"] is True
+
+
+def test_resident_cycle_timeout_forces_exit_for_systemd_restart(monkeypatch, capsys):
+    """单轮预热超过硬超时必须强制退出, 防止 warm 进程卡死仍显示 active."""
+    import threading
+    from types import SimpleNamespace
+
+    from tracker.cli import warm as warm_cli
+
+    gate = threading.Event()
+    monkeypatch.setattr(warm_mod, "acquire_warm_leader", lambda role="cli": True)
+    monkeypatch.setattr(warm_mod, "release_warm_leader", lambda: None)
+    monkeypatch.setenv("TRACKER_WARM_CYCLE_TIMEOUT", "0.05")
+    monkeypatch.setattr(
+        warm_mod, "warm_once", lambda **kw: (gate.wait(1), {"ok": 1})[1]
+    )
+
+    class _ExitCalled(Exception):
+        pass
+
+    def _fake_exit(code):
+        raise _ExitCalled(code)
+
+    monkeypatch.setattr(warm_cli.os, "_exit", _fake_exit)
+    args = SimpleNamespace(
+        interval=300,
+        json=False,
+        calendar_only=False,
+        quotes_only=False,
+        symbols=None,
+        refresh=False,
+    )
+    try:
+        with pytest.raises(_ExitCalled) as ei:
+            warm_cli._run_resident(args, {})
+    finally:
+        gate.set()
+    assert ei.value.args == (1,)
+    assert "预热超时" in capsys.readouterr().out
+    assert warm_cli._cycle_timeout_seconds() == 0.05

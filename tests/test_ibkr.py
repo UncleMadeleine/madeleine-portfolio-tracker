@@ -1594,3 +1594,34 @@ def test_positions_to_rows_cross_currency_migration_drops_old_cost():
     assert rows2[0]["symbol"] == "EMBJ"
     assert rows2[0]["avg_cost"] == 20.0
     assert any("ERJ → EMBJ" in s for s in skipped2)
+
+
+def test_competing_live_session_aborts_remaining_chunks_and_cools_down(monkeypatch):
+    """Error 10197 竞争会话: 首块即停, 不刷剩余块, 冷却期内直接降级."""
+    from tracker.symbols import parse
+
+    ibkr_mod._competing_until = 0.0
+    calls: list[int] = []
+    try:
+        monkeypatch.setattr(ibkr_mod, "_get_client", lambda cfg: object())
+        monkeypatch.setattr(ibkr_mod.time, "sleep", lambda s: None)
+
+        def _chunk(ib, m, chunk, cfg, stats=None):
+            calls.append(len(chunk))
+            ibkr_mod._watch_ib_error(0, 10197, "competing live session", None)
+            return {}
+
+        monkeypatch.setattr(ibkr_mod, "_ibkr_chunk_quotes", _chunk)
+        syms = [parse(f"COMP{i:03d}") for i in range(250)]
+        quotes, reason = ibkr_mod.get_quotes_ibkr(syms, cfg={"exchanges": {}})
+        assert quotes == {}
+        assert len(calls) == 1  # 只发第一块, 不再打满剩余 250 个合约
+        assert reason and "竞争" in reason
+        assert ibkr_mod._competing_until > time.time()
+
+        quotes2, reason2 = ibkr_mod.get_quotes_ibkr(syms, cfg={"exchanges": {}})
+        assert quotes2 == {}
+        assert len(calls) == 1  # 冷却期内不发起新块
+        assert reason2 and "冷却" in reason2
+    finally:
+        ibkr_mod._competing_until = 0.0

@@ -192,3 +192,25 @@ def test_reset_yfinance_response_cache_noop_when_not_loaded(monkeypatch):
 
     monkeypatch.delitem(sys.modules, "yfinance", raising=False)
     assert yahoo_data.reset_yfinance_response_cache() is False
+
+
+def test_yfinance_404_fundamentals_log_filter_drops_known_noise():
+    """ETF 无基本面 404 是预期结果, 不应作为 ERROR 淹没真实故障."""
+    import logging
+
+    flt = yahoo_data._Fundamentals404Filter()
+    rec = logging.LogRecord(
+        "yfinance",
+        logging.ERROR,
+        __file__,
+        1,
+        'HTTP Error 404: {"quoteSummary":{"error":{"description":'
+        '"No fundamentals data found for symbol: GLD"}}}',
+        (),
+        None,
+    )
+    assert flt.filter(rec) is False
+    noisy = logging.LogRecord(
+        "yfinance", logging.ERROR, __file__, 1, "HTTP Error 500: server down", (), None
+    )
+    assert flt.filter(noisy) is True

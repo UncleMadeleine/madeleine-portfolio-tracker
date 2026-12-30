@@ -959,8 +959,10 @@ def test_theme_mobile_rules():
     assert "font-size: 16px !important" in css
     assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
     assert ".st-key-health_tabs [role=\"tablist\"]" in css
-    # Glide 表头 canvas 在 Android Chromium 滚动合成时需要独立提升
-    assert "canvas:not([data-testid=\"data-grid-canvas\"])" in css
+    # Android Chromium 滚动合成时整张 Glide 表格需要提升为同一合成层;
+    # 不能只提升表头 canvas (手指横滑外层滚动时表头会相对内容漂移)。
+    assert "canvas:not([data-testid=\"data-grid-canvas\"])" not in css
+    assert ".stDataFrameGlideDataEditor" in css
     assert "translateZ(0)" in css
 
 

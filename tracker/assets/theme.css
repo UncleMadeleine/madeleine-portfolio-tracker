@@ -1000,11 +1000,13 @@ h1, h2, h3, h4 {
     flex: 1 1 calc(33.333% - 0.35rem);
     justify-content: center;
   }
-  /* Glide 表头是独立 canvas; Android Chromium 在合成滚动时会把未提升的
-     canvas 当作可丢弃层, 拖动时表头会闪一下。给表头 canvas 单独提升合成
-     层, 滚动期间保持稳定 (只动表头, 不影响表格内部的纵向滚动)。 */
-  [data-testid="stDataFrame"] canvas:not([data-testid="data-grid-canvas"]),
-  [data-testid="stDataEditor"] canvas:not([data-testid="data-grid-canvas"]) {
+  /* Glide 表头与内容是两张独立 canvas; Android Chromium 合成滚动时会把
+     未提升的 canvas 当作可丢弃层。只提升表头 canvas 会让它在手指横滑
+     (外层容器滚动) 时与内容层不同步, 表现为表头漂移。这里改为把整张
+     表格 (两张 canvas 都包含在同一层里) 一起提升, 既避免闪烁, 也保证
+     表头与内容始终一起移动、不会相对漂移。 */
+  [data-testid="stDataFrame"] .stDataFrameGlideDataEditor,
+  [data-testid="stDataEditor"] .stDataFrameGlideDataEditor {
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
     -webkit-backface-visibility: hidden;

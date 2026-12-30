@@ -593,41 +593,41 @@ def test_warm_once_releases_yfinance_response_cache(monkeypatch):
     assert calls and calls[0]["collect"] is True
 
 
-def test_resident_cycle_timeout_forces_exit_for_systemd_restart(monkeypatch, capsys):
-    """单轮预热超过硬超时必须强制退出, 防止 warm 进程卡死仍显示 active."""
+def test_run_cycle_executes_in_main_thread_for_ibkr_event_loop():
+    """预热必须在主线程跑: ib_async 在线程局部 event loop 缺失时会整源失效."""
     import threading
-    from types import SimpleNamespace
 
     from tracker.cli import warm as warm_cli
 
-    gate = threading.Event()
-    monkeypatch.setattr(warm_mod, "acquire_warm_leader", lambda role="cli": True)
-    monkeypatch.setattr(warm_mod, "release_warm_leader", lambda: None)
-    monkeypatch.setenv("TRACKER_WARM_CYCLE_TIMEOUT", "0.05")
+    seen = []
+
+    def _once(**kwargs):
+        seen.append(threading.current_thread())
+        return {"ok": 1}
+
+    assert warm_cli._run_cycle(_once, {}, 5.0, "2026-12-31 00:00:00") == {"ok": 1}
+    assert seen[0] is threading.main_thread()
+
+
+def test_cycle_watchdog_forces_exit_on_timeout(monkeypatch, capsys):
+    """单轮预热超过硬超时: 看门狗强制退出并打印告警, 不靠阻塞线程自行返回."""
+    import threading
+
+    from tracker.cli import warm as warm_cli
+
+    exit_codes = []
+    exit_called = threading.Event()
     monkeypatch.setattr(
-        warm_mod, "warm_once", lambda **kw: (gate.wait(1), {"ok": 1})[1]
+        warm_cli.os, "_exit", lambda code: (exit_codes.append(code), exit_called.set())
     )
 
-    class _ExitCalled(Exception):
-        pass
+    def _stuck(**kwargs):
+        # 模拟卡死线程一直不返回, 直到 os._exit 被调用 (测试用假 exit 返回后退出)
+        assert exit_called.wait(2)
+        return {}
 
-    def _fake_exit(code):
-        raise _ExitCalled(code)
-
-    monkeypatch.setattr(warm_cli.os, "_exit", _fake_exit)
-    args = SimpleNamespace(
-        interval=300,
-        json=False,
-        calendar_only=False,
-        quotes_only=False,
-        symbols=None,
-        refresh=False,
-    )
-    try:
-        with pytest.raises(_ExitCalled) as ei:
-            warm_cli._run_resident(args, {})
-    finally:
-        gate.set()
-    assert ei.value.args == (1,)
-    assert "预热超时" in capsys.readouterr().out
-    assert warm_cli._cycle_timeout_seconds() == 0.05
+    with pytest.raises(TimeoutError, match="warm cycle timed out"):
+        warm_cli._run_cycle(_stuck, {}, 0.05, "2026-12-31 00:00:00")
+    assert exit_codes == [1]
+    out = capsys.readouterr().out
+    assert "预热超时" in out and "2026-12-31 00:00:00" in out

@@ -56,6 +56,12 @@ from .webdav_client import reset_cache as _reset_client_cache
 
 # 进程内自动拉取节流: (url, name, local_path) -> monotonic 时间
 _last_pull: dict[tuple[str, str, str], float] = {}
+# 远端故障时的拉取退避: 失败后不应每个 storage.load 都再等满 timeout 重试,
+# 否则一次 WebDAV 超时会拖慢整轮 warm (多个 load 叠加) 并刷屏告警。
+_pull_fail_until: dict[tuple[str, str, str], float] = {}
+_pull_fail_count: dict[tuple[str, str, str], int] = {}
+PULL_FAIL_BACKOFF_BASE = 60.0
+PULL_FAIL_BACKOFF_MAX = 1800.0
 _sync_lock = threading.RLock()
 
 
@@ -63,6 +69,8 @@ def reset_cache() -> None:
     """清空配置缓存与自动拉取节流 (测试 / 手改配置后需要立即生效时调用)."""
     with _sync_lock:
         _last_pull.clear()
+        _pull_fail_until.clear()
+        _pull_fail_count.clear()
     _reset_client_cache()
 
 
@@ -568,19 +576,33 @@ def pull_if_enabled(
         ttl = cfg.get("poll_interval", 30.0)
     key = (cfg["url"], name, str(Path(local_path)))
     now = time.monotonic()
+    local_missing = not Path(local_path).exists()
     with _sync_lock:
         last = _last_pull.get(key)
-        # 本地缓存文件不存在时不能命中节流: 否则删文件后 30s 内 load 会读到
-        # 空组合, 下一次保存可能把空数据推回远端。缺文件必须立即拉取恢复。
-        if (
-            not force
-            and Path(local_path).exists()
-            and last is not None
-            and now - last < ttl
-        ):
-            return None
+        fail_until = _pull_fail_until.get(key, 0.0)
+        # 本地缓存文件不存在时不能命中节流/退避: 否则删文件后 30s 内 load 会
+        # 读到空组合, 下一次保存可能把空数据推回远端。缺文件必须立即尝试恢复。
+        if not force and not local_missing:
+            if now < fail_until:
+                return None
+            if last is not None and now - last < ttl:
+                return None
         _last_pull[key] = now
-    return pull(name, local_path, force=force, cfg=cfg)
+    result = pull(name, local_path, force=force, cfg=cfg)
+    failed = bool(result and result.get("action") in ("offline", "error"))
+    with _sync_lock:
+        if failed:
+            count = _pull_fail_count.get(key, 0) + 1
+            _pull_fail_count[key] = count
+            delay = min(
+                PULL_FAIL_BACKOFF_MAX,
+                PULL_FAIL_BACKOFF_BASE * (2 ** (count - 1)),
+            )
+            _pull_fail_until[key] = time.monotonic() + max(float(ttl), delay)
+        else:
+            _pull_fail_count.pop(key, None)
+            _pull_fail_until.pop(key, None)
+    return result
 
 
 def push_if_enabled(name: str, local_path: str | Path) -> dict | None:

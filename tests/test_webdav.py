@@ -465,3 +465,43 @@ def test_write_requests_are_not_retried(monkeypatch):
             data=b"{}",
         )
     assert calls == ["PUT"]
+
+
+def test_pull_if_enabled_backs_off_after_offline_failure(monkeypatch, tmp_path):
+    """远端故障后同一进程后续 load 不应反复阻塞等超时并刷告警."""
+    local = tmp_path / "portfolio.json"
+    local.write_text('{"holdings": []}', encoding="utf-8")
+    _configure(monkeypatch, tmp_path, "http://127.0.0.1:1/dav/", timeout=1)
+    calls = []
+
+    def _offline(*args, **kwargs):
+        calls.append(1)
+        return {"name": "portfolio.json", "action": "offline", "error": "timeout"}
+
+    monkeypatch.setattr(dav, "pull", _offline)
+    assert dav.pull_if_enabled("portfolio.json", local, force=True)["action"] == "offline"
+    calls.clear()
+    # 退避期内自动拉取直接跳过 (不再真正发远端请求/阻塞)
+    assert dav.pull_if_enabled("portfolio.json", local) is None
+    assert calls == []
+
+
+def test_pull_if_enabled_missing_local_ignores_failure_backoff(
+    monkeypatch, tmp_path
+):
+    """本地缓存文件缺失时必须绕过退避立即重试, 避免读成空组合."""
+    local = tmp_path / "portfolio.json"
+    local.write_text('{"holdings": []}', encoding="utf-8")
+    _configure(monkeypatch, tmp_path, "http://127.0.0.1:1/dav/", timeout=1)
+    calls = []
+
+    def _offline(*args, **kwargs):
+        calls.append(1)
+        return {"name": "portfolio.json", "action": "offline", "error": "timeout"}
+
+    monkeypatch.setattr(dav, "pull", _offline)
+    dav.pull_if_enabled("portfolio.json", local, force=True)
+    calls.clear()
+    local.unlink()
+    assert dav.pull_if_enabled("portfolio.json", local)["action"] == "offline"
+    assert calls == [1]

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
 
@@ -116,6 +117,38 @@ def _cycle_timeout_seconds() -> float:
     return DEFAULT_WARM_CYCLE_TIMEOUT
 
 
+def _run_cycle(fn, kwargs: dict, timeout: float, at: str):
+    """在主线程执行一轮预热, 由看门狗线程在超时后强制退出进程.
+
+    必须在主线程运行: ib_async 等 SDK 依赖线程局部 event loop, 放到
+    ``with_timeout`` 创建的 worker 线程里会报
+    ``There is no current event loop in thread '_runner'``, 导致 IBKR 整个源失效。
+    看门狗只负责计时并 ``os._exit(1)`` 交给 systemd 重启。
+    """
+    done = threading.Event()
+    timed_out = threading.Event()
+
+    def _watchdog() -> None:
+        if done.wait(timeout):
+            return
+        timed_out.set()
+        print(
+            f"[{at}] ⚠ 预热超时 (>{timeout:g}s), 强制退出进程等待重启",
+            flush=True,
+        )
+        sys.stderr.flush()
+        os._exit(1)
+
+    threading.Thread(target=_watchdog, name="warm-watchdog", daemon=True).start()
+    try:
+        result = fn(**kwargs)
+    finally:
+        done.set()
+    if timed_out.is_set():
+        raise TimeoutError("warm cycle timed out")
+    return result
+
+
 def _run_resident(args, kwargs: dict) -> None:
     """常驻保温: 启动先预热一次, 之后每 interval 秒检查一次.
 
@@ -135,19 +168,15 @@ def _run_resident(args, kwargs: dict) -> None:
             waiting = True
         time.sleep(30)
 
-    from ..util import with_timeout
-
     interval = int(args.interval)
     cycle_timeout = _cycle_timeout_seconds()
     try:
         while True:
             at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             try:
-                result = with_timeout(warm.warm_once, cycle_timeout, **kwargs)
+                result = _run_cycle(warm.warm_once, kwargs, cycle_timeout, at)
             except TimeoutError:
-                # 阻塞型第三方调用超时后线程无法强杀; ThreadPoolExecutor
-                # 非守护线程还会拖住正常退出。必须 os._exit 让 systemd
-                # (Restart=on-failure) 拉起干净进程。
+                # 正常路径下看门狗已 os._exit; 这里仅兜底 os._exit 未终止的场景。
                 print(
                     f"[{at}] ⚠ 预热超时 (>{cycle_timeout:g}s), "
                     "强制退出进程等待重启",

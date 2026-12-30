@@ -16,8 +16,8 @@ export default function (component) {
   var CLASS = 'fp-grid-scroll';
   var timer = null;
   var observedParents = typeof WeakSet === 'function' ? new WeakSet() : null;
-  // 触摸从表头开始的横向滑动手势: pointerId -> true。见 onPointerMoveCapture。
-  var headerPointers = {};
+  // 触摸在表格内按下后的手势: pointerId -> true。见 onPointerDownCapture。
+  var blockedPointers = {};
 
   function ensureStyle() {
     if (document.getElementById('fp-wide-grid-style')) { return; }
@@ -170,7 +170,7 @@ export default function (component) {
     }, 80);
   }
 
-  function headerPointerKey(ev) {
+  function pointerKey(ev) {
     return ev.pointerId == null ? '1' : String(ev.pointerId);
   }
 
@@ -182,22 +182,22 @@ export default function (component) {
     );
     if (!df) { return; }
     disableColumnReorder(df);
-    // 移动端手指横滑: React fiber 补丁在部分 Android Edge 上仍会让表头
-    // 进入 Glide 的列拖拽状态 (松手后列顺序被改掉)。在表头区域按下时
-    // 记下这个 touch/pen 指针, 后续 pointermove 在捕获阶段截住 (不
-    // preventDefault, 外层容器的原生横向滚动不受影响), Glide 收不到
-    // 拖拽经过的列, 松手就不会触发 onColumnMoved; 轻点没有 pointermove,
-    // 表头菜单/排序仍正常。桌面鼠标不拦, 保留列宽调整/点击交互。
+    // 移动端手指在表格任意位置按下 (表头或表体中央) 都记下这个
+    // touch/pen 指针, 后续 pointermove 在捕获阶段截住 (不 preventDefault,
+    // 外层容器的原生横向滚动不受影响)。
+    // 只拦表头不够: Glide 不处理 pointercancel, 上次表头手势被
+    // pointercancel 中断后列拖拽状态不会清空, 下一次从表体中央滑动
+    // pointermove 会把拖拽目标列写进去, 松手就改了列顺序。对所有触摸
+    // 指针都屏蔽 pointermove, Glide 的列拖拽预览和目标列永远无法更新;
+    // 轻点没有 pointermove, 表头菜单/排序/行选中仍正常。桌面鼠标不拦,
+    // 保留列宽调整/点击交互 (列重排由 disableColumnReorder 关闭)。
     if (ev.pointerType !== 'mouse') {
-      var rect = df.getBoundingClientRect();
-      if (ev.clientY >= rect.top && ev.clientY <= rect.top + 48) {
-        headerPointers[headerPointerKey(ev)] = true;
-      }
+      blockedPointers[pointerKey(ev)] = true;
     }
   }
 
   function onPointerMoveCapture(ev) {
-    if (headerPointers[headerPointerKey(ev)]) {
+    if (blockedPointers[pointerKey(ev)]) {
       // stopImmediatePropagation: Glide 的 pointermove 也挂在 window 上,
       // 只 stopPropagation 拦不住同一节点上的其它监听器。
       ev.stopImmediatePropagation();
@@ -205,7 +205,7 @@ export default function (component) {
   }
 
   function onPointerEndCapture(ev) {
-    delete headerPointers[headerPointerKey(ev)];
+    delete blockedPointers[pointerKey(ev)];
   }
 
   window.addEventListener('resize', schedule);
@@ -240,7 +240,7 @@ export default function (component) {
     window.removeEventListener('pointermove', onPointerMoveCapture, true);
     window.removeEventListener('pointerup', onPointerEndCapture, true);
     window.removeEventListener('pointercancel', onPointerEndCapture, true);
-    headerPointers = {};
+    blockedPointers = {};
     window.__fpWideGridApply = null;
     window.__fpWideGridReady = false;
   };

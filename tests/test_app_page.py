@@ -925,6 +925,14 @@ def test_theme_wide_datagrid_uses_outer_scroll():
     assert "onColumnMoved" in js
     assert "pointerdown" in js
     assert "memoizedProps" in js
+    # fiber 补丁在部分 Android Edge 上不够: 触摸从表头按下后, 捕获阶段
+    # 截住 pointermove (不 preventDefault, 原生外层滚动仍工作), 防止
+    # Glide 记录拖拽目标列并在松手时改列顺序; pointerup/cancel 清理状态
+    assert "headerPointers" in js
+    assert "pointermove" in js
+    assert "stopImmediatePropagation" in js
+    assert "pointercancel" in js
+    assert "pointerType" in js
 
 
 def test_theme_data_editor_overlay_expands_for_long_text():
@@ -959,10 +967,8 @@ def test_theme_mobile_rules():
     assert "font-size: 16px !important" in css
     assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
     assert ".st-key-health_tabs [role=\"tablist\"]" in css
-    # Android Chromium 滚动合成时整张 Glide 表格需要提升为同一合成层;
-    # 不能只提升表头 canvas (手指横滑外层滚动时表头会相对内容漂移)。
-    assert "canvas:not([data-testid=\"data-grid-canvas\"])" not in css
-    assert ".stDataFrameGlideDataEditor" in css
+    # Glide 表头 canvas 在 Android Chromium 滚动合成时需要独立提升
+    assert "canvas:not([data-testid=\"data-grid-canvas\"])" in css
     assert "translateZ(0)" in css
 
 

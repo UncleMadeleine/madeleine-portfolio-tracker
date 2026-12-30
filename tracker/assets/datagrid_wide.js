@@ -16,6 +16,8 @@ export default function (component) {
   var CLASS = 'fp-grid-scroll';
   var timer = null;
   var observedParents = typeof WeakSet === 'function' ? new WeakSet() : null;
+  // 触摸从表头开始的横向滑动手势: pointerId -> true。见 onPointerMoveCapture。
+  var headerPointers = {};
 
   function ensureStyle() {
     if (document.getElementById('fp-wide-grid-style')) { return; }
@@ -168,17 +170,49 @@ export default function (component) {
     }, 80);
   }
 
+  function headerPointerKey(ev) {
+    return ev.pointerId == null ? '1' : String(ev.pointerId);
+  }
+
   function onPointerDownCapture(ev) {
     var t = ev.target;
     if (!t || !t.closest) { return; }
     var df = t.closest(
       '[data-testid="stDataFrame"],[data-testid="stDataEditor"]'
     );
-    if (df) { disableColumnReorder(df); }
+    if (!df) { return; }
+    disableColumnReorder(df);
+    // 移动端手指横滑: React fiber 补丁在部分 Android Edge 上仍会让表头
+    // 进入 Glide 的列拖拽状态 (松手后列顺序被改掉)。在表头区域按下时
+    // 记下这个 touch/pen 指针, 后续 pointermove 在捕获阶段截住 (不
+    // preventDefault, 外层容器的原生横向滚动不受影响), Glide 收不到
+    // 拖拽经过的列, 松手就不会触发 onColumnMoved; 轻点没有 pointermove,
+    // 表头菜单/排序仍正常。桌面鼠标不拦, 保留列宽调整/点击交互。
+    if (ev.pointerType !== 'mouse') {
+      var rect = df.getBoundingClientRect();
+      if (ev.clientY >= rect.top && ev.clientY <= rect.top + 48) {
+        headerPointers[headerPointerKey(ev)] = true;
+      }
+    }
+  }
+
+  function onPointerMoveCapture(ev) {
+    if (headerPointers[headerPointerKey(ev)]) {
+      // stopImmediatePropagation: Glide 的 pointermove 也挂在 window 上,
+      // 只 stopPropagation 拦不住同一节点上的其它监听器。
+      ev.stopImmediatePropagation();
+    }
+  }
+
+  function onPointerEndCapture(ev) {
+    delete headerPointers[headerPointerKey(ev)];
   }
 
   window.addEventListener('resize', schedule);
   window.addEventListener('pointerdown', onPointerDownCapture, true);
+  window.addEventListener('pointermove', onPointerMoveCapture, true);
+  window.addEventListener('pointerup', onPointerEndCapture, true);
+  window.addEventListener('pointercancel', onPointerEndCapture, true);
 
   var resizeObserver = null;
   if (typeof ResizeObserver === 'function') {
@@ -203,6 +237,10 @@ export default function (component) {
     if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
     window.removeEventListener('resize', schedule);
     window.removeEventListener('pointerdown', onPointerDownCapture, true);
+    window.removeEventListener('pointermove', onPointerMoveCapture, true);
+    window.removeEventListener('pointerup', onPointerEndCapture, true);
+    window.removeEventListener('pointercancel', onPointerEndCapture, true);
+    headerPointers = {};
     window.__fpWideGridApply = null;
     window.__fpWideGridReady = false;
   };

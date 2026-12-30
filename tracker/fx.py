@@ -18,6 +18,9 @@ from .util import with_timeout
 
 _PAIR_TTL = 600
 _pair_cache: dict[str, tuple[float, float]] = {}
+#: Yahoo 汇率对失败后的短负缓存: 断网/限流时避免同一轮每个币种反复等 8s 超时。
+_PAIR_FAIL_TTL = 60.0
+_pair_fail_until: dict[str, float] = {}
 # 缓存清理会遍历 dict; 汇率取数在页面/保温线程并发执行, 用锁避免
 # "dictionary changed size during iteration"。
 _cache_lock = threading.Lock()
@@ -41,9 +44,24 @@ _FX_HIST_TTL = 6 * 3600
 _fx_hist_cache: dict[tuple[str, str, str, str], tuple[float, object]] = {}
 
 
+def _mark_pair_fail(pair: str, now: float) -> None:
+    with _cache_lock:
+        _pair_fail_until[pair] = now + _PAIR_FAIL_TTL
+        if len(_pair_fail_until) > 256:
+            expired = [k for k, until in _pair_fail_until.items() if until <= now]
+            for k in expired:
+                _pair_fail_until.pop(k, None)
+            while len(_pair_fail_until) > 256:
+                oldest = min(_pair_fail_until, key=_pair_fail_until.get)
+                _pair_fail_until.pop(oldest, None)
+
+
 def _yahoo_pair(pair: str) -> float | None:
     now = time.time()
-    hit = _pair_cache.get(pair)
+    with _cache_lock:
+        if _pair_fail_until.get(pair, 0.0) > now:
+            return None
+        hit = _pair_cache.get(pair)
     if hit and now - hit[1] < _PAIR_TTL:
         return hit[0]
     rate = None
@@ -56,6 +74,7 @@ def _yahoo_pair(pair: str) -> float | None:
             if "close" not in df.columns or df.empty or s is None or s.empty:
                 sp.ok = False
                 sp.error = "无汇率数据"
+                _mark_pair_fail(pair, time.time())
                 return None
             candidate = float(s.iloc[-1])
             # 与 _cfets_table/_yahoo_pair_history/cache.set_fx_cached 同口径挡
@@ -67,13 +86,18 @@ def _yahoo_pair(pair: str) -> float | None:
                 sp.ok = False
                 sp.error = f"无效汇率: {candidate!r}"
     except Exception:
+        _mark_pair_fail(pair, time.time())
         return None
+    completed = time.time()
     if rate is not None:
         with _cache_lock:
-            _pair_cache[pair] = (rate, now)
+            _pair_cache[pair] = (rate, completed)
+            _pair_fail_until.pop(pair, None)
             prune_ttl_cache(
-                _pair_cache, _PAIR_TTL, now=now, maxsize=256, ts_index=1
+                _pair_cache, _PAIR_TTL, now=completed, maxsize=256, ts_index=1
             )
+    else:
+        _mark_pair_fail(pair, completed)
     return rate
 
 
@@ -105,31 +129,36 @@ def _cfets_table() -> dict[str, float]:
     except Exception:  # noqa: BLE001 - 网络/依赖失败: 短暂冷却后降级 Yahoo
         _cfets_fail_until = now + _CFETS_FAIL_TTL
         return {"CNY": 1.0}
-    out: dict[str, float] = {"CNY": 1.0}
     if df is None or df.empty:
-        _cfets_cache = (now, out)
-        return out
-    for _, row in df.iterrows():
-        parts = str(row["货币对"]).split("/")
-        if len(parts) != 2:
-            continue
-        try:
-            mid = (float(row["买报价"]) + float(row["卖报价"])) / 2
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(mid) or mid <= 0:
-            continue
-        base, quote = parts[0].strip().upper(), parts[1].strip().upper()
-        if quote == "CNY":
-            # "100JPY/CNY" 之类以 100 为报价单位: 折成 1 单位该货币兑 CNY。
-            if base == "100JPY":
-                out["JPY"] = mid / 100
-            elif base.isalpha() and len(base) == 3:
-                out[base] = mid
-        elif base == "CNY" and quote.isalpha() and len(quote) == 3:
-            # CNY/KRW、CNY/MYR 等反向报价行: 1 quote = 1/mid CNY,
-            # 不解析会让这些币种在 CFETS 表缺失而白白落到 Yahoo/失败兜底。
-            out[quote] = 1.0 / mid
+        # 瞬时返回空表同样按失败处理: 不能把 {"CNY": 1.0} 当正常表缓存 15 分钟
+        _cfets_fail_until = now + _CFETS_FAIL_TTL
+        return {"CNY": 1.0}
+    out: dict[str, float] = {"CNY": 1.0}
+    try:
+        for _, row in df.iterrows():
+            parts = str(row["货币对"]).split("/")
+            if len(parts) != 2:
+                continue
+            try:
+                mid = (float(row["买报价"]) + float(row["卖报价"])) / 2
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(mid) or mid <= 0:
+                continue
+            base, quote = parts[0].strip().upper(), parts[1].strip().upper()
+            if quote == "CNY":
+                # "100JPY/CNY" 之类以 100 为报价单位: 折成 1 单位该货币兑 CNY。
+                if base == "100JPY":
+                    out["JPY"] = mid / 100
+                elif base.isalpha() and len(base) == 3:
+                    out[base] = mid
+            elif base == "CNY" and quote.isalpha() and len(quote) == 3:
+                # CNY/KRW、CNY/MYR 等反向报价行: 1 quote = 1/mid CNY,
+                # 不解析会让这些币种在 CFETS 表缺失而白白落到 Yahoo/失败兜底。
+                out[quote] = 1.0 / mid
+    except Exception:  # noqa: BLE001 - 接口列名/结构变化: 冷却后降级 Yahoo
+        _cfets_fail_until = now + _CFETS_FAIL_TTL
+        return {"CNY": 1.0}
     _cfets_cache = (now, out)
     return out
 

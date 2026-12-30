@@ -88,6 +88,8 @@ def _install_yfinance_log_filter() -> None:
 
 #: 历史K线单码请求硬超时 (yfinance 内部可能重试/半开连接)
 HISTORY_TIMEOUT = 60.0
+#: 基本面 info 单码请求硬超时 (quoteSummary 同样可能 TCP 半开挂死)
+INFO_TIMEOUT = 30.0
 
 _OHLC_COLUMNS = ("date", "open", "high", "low", "close", "volume")
 
@@ -152,10 +154,17 @@ def history(
 
 
 def info(symbol: str) -> dict:
-    """单代码 ``Ticker.get_info()`` 原始快照 (空响应返回 {})."""
+    """单代码 ``Ticker.get_info()`` 原始快照 (空响应返回 {}).
+
+    与 history 一致放在守护线程里硬超时: get_info 内部可能重试/半开连接,
+    裸调用会拖死 fundamentals 的并发池与页面/保温线程。
+    """
     _install_yfinance_log_filter()
     try:
-        return _yf().Ticker(symbol).get_info() or {}
+        data = with_timeout(
+            lambda: _yf().Ticker(symbol).get_info(), INFO_TIMEOUT
+        )
+        return data or {}
     finally:
         reset_yfinance_response_cache()
 

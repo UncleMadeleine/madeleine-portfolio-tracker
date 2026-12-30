@@ -171,9 +171,17 @@ def atomic_write_bytes(
 
 
 def _strip_tz(value):
-    """单个日期值剥时区 (非 Timestamp 原样返回, 由 to_datetime 解析)."""
+    """单个日期值剥时区 (字符串先解析; 无法解析原样返回交给 to_datetime)."""
     import pandas as pd
 
+    if isinstance(value, str):
+        try:
+            parsed = pd.Timestamp(value)
+        except Exception:  # noqa: BLE001 - 非法日期交给 to_datetime coerce 成 NaT
+            return value
+        if parsed.tzinfo is not None:
+            return parsed.tz_localize(None)
+        return parsed
     if isinstance(value, pd.Timestamp) and value.tzinfo is not None:
         return value.tz_localize(None)
     return value

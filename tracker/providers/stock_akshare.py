@@ -212,12 +212,13 @@ def _ak_quote_raw(p: ParsedSymbol) -> dict | None:
     try:
         if acquired:  # 本线程负责拉取; 其它线程等拉取方写回缓存后读结果
             data = _ak_quote_fetch(secid)
+            ts = time.time()
             with _ak_quote_lock:
-                _ak_quote_cache[secid] = (now, data)
+                _ak_quote_cache[secid] = (ts, data)
                 prune_ttl_cache(
                     _ak_quote_cache,
                     max(_AK_QUOTE_TTL, _AK_FAIL_TTL),
-                    now=now,
+                    now=ts,
                     maxsize=4096,
                 )
             return data
@@ -230,6 +231,7 @@ def _ak_quote_raw(p: ParsedSymbol) -> dict | None:
                     _ak_quote_inflight.pop(secid, None)
             gate.release()
     # 未获 gate: 拉取方已完成, 重读缓存; 仍未命中 (失败) 则返回 None
+    now = time.time()
     with _ak_quote_lock:
         hit = _ak_quote_cache.get(secid)
     if hit:
@@ -360,12 +362,13 @@ def _sina_quote_raw(p: ParsedSymbol) -> dict | None:
                 }
     except Exception:  # noqa: BLE001 - 网络/解析失败一律视为本源无行情
         data = None
+    ts = time.time()
     with _sina_quote_lock:
-        _sina_quote_cache[symbol] = (now, data)
+        _sina_quote_cache[symbol] = (ts, data)
         prune_ttl_cache(
             _sina_quote_cache,
             max(_SINA_QUOTE_TTL, _SINA_FAIL_TTL),
-            now=now,
+            now=ts,
             maxsize=4096,
         )
     return data

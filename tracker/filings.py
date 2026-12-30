@@ -169,8 +169,14 @@ def fetch_filings(
             cache_mod.get_json_cached(f"{_KEY}{p.yahoo}", ttl=_TTL), limit
         )
         if cached is not None:
+            # 内存时间戳沿用磁盘条目年龄, 否则每次从磁盘回填都把 6h TTL
+            # 重新起算, 实际可多存活近一倍时间。
+            age = cache_mod.json_cache_freshness([f"{_KEY}{p.yahoo}"]).get(
+                f"{_KEY}{p.yahoo}"
+            )
+            ts = now - max(0.0, float(age)) if age is not None else now
             with _cache_lock:
-                _cache[p.yahoo] = (now, tuple(cached), limit)
+                _cache[p.yahoo] = (ts, tuple(cached), limit)
                 prune_ttl_cache(_cache, _TTL, now=now, maxsize=2048)
             return cached
 

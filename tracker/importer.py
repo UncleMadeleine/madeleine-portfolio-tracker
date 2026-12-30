@@ -22,12 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .storage import (
-    PORTFOLIO_PATH as DEFAULT_PORTFOLIO,
-    edit_portfolio,
-    load_portfolio,
-    parse_lists,
-)
+from .storage import edit_portfolio, load_portfolio, parse_lists
 from .util import canonical_or_upper as _norm_sym
 
 MODE_APPEND = "append"
@@ -303,7 +298,7 @@ def merge_holdings(
 
 def apply_import(
     rows: list[dict],
-    portfolio: str | Path = DEFAULT_PORTFOLIO,
+    portfolio: str | Path | None = None,
     *,
     mode: str = MODE_APPEND,
     dry_run: bool = False,
@@ -315,7 +310,10 @@ def apply_import(
     dry_run=True 或 rows 为空时不写文件 (written=False)。
     prune_source 见 merge_holdings: 调用方应在来源查询完整成功时传入。
     """
-    target = Path(portfolio)
+    # 默认路径在调用时解析: 运行期重绑 storage.PORTFOLIO_PATH 后仍生效
+    from . import storage as storage_mod
+
+    target = Path(storage_mod.PORTFOLIO_PATH if portfolio is None else portfolio)
     written = False
     # 空 rows 通常表示「无可导入」不写盘; 但带 prune_source 的空结果是
     # 钱包已清仓, 必须允许写入以清理旧持仓。

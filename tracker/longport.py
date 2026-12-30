@@ -872,9 +872,11 @@ def fetch_stock_positions(cfg: dict | None = None) -> list:
     api = _sdk()
     ctx = None
     try:
-        ctx = api.TradeContext(build_config(cfg))
+        ctx = with_timeout(
+            lambda: api.TradeContext(build_config(cfg)), _RPC_TIMEOUT
+        )
         try:
-            resp = ctx.stock_positions()
+            resp = with_timeout(ctx.stock_positions, _RPC_TIMEOUT)
         except Exception as primary:
             # 美股数据中心账户: stock_positions 是 AP 专用接口会报区域错误,
             # 回退 us_asset_overview().stock_list (旧 SDK 无此方法则保留原错).
@@ -882,7 +884,7 @@ def fetch_stock_positions(cfg: dict | None = None) -> list:
             if not callable(overview_fn):
                 raise
             try:
-                overview = overview_fn()
+                overview = with_timeout(overview_fn, _RPC_TIMEOUT)
             except Exception:
                 raise primary
             return _us_overview_positions(overview)

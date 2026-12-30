@@ -687,6 +687,7 @@ def get_quotes_ibkr(
         wasted = 0.0  # 空块累计耗时 (有数据的块不计): 无订阅/超限额时及时收手
         exhausted = True  # 是否跑完所有块 (提前 break = False)
         qualified_total = 0
+        failed_chunks = 0  # reqTickers 抛错/超时的块: 不能据此判定「无订阅」
         for start in range(0, len(claimed), _IBKR_CHUNK):
             if start:
                 time.sleep(0.3)  # 块间轻微退让, 避免打满 IBKR 消息频率
@@ -696,6 +697,7 @@ def get_quotes_ibkr(
                 ib, m, claimed[start : start + _IBKR_CHUNK], cfg, chunk_stats
             )
             qualified_total += chunk_stats.get("qualified", 0)
+            failed_chunks += chunk_stats.get("failed", 0)
             quotes.update(got)
             if time.time() < _competing_until:
                 exhausted = False
@@ -718,10 +720,16 @@ def get_quotes_ibkr(
                 ):
                     exhausted = False
                     break  # 连续空块/空块耗时超预算: 剩余合约交回默认数据源
-        if not quotes and exhausted and qualified_total > 0:
-            # 仅当**所有块都试过、确有合约合格却零行情** (确认账户无所查市场
-            # 订阅) 才负缓存; 单个无效代码 (qualify 全失败) 或提前 break 不写,
-            # 否则会误伤后续 5 分钟全部 IBKR 请求。
+        if (
+            not quotes
+            and exhausted
+            and qualified_total > 0
+            and failed_chunks == 0
+        ):
+            # 仅当**所有块都成功返回、确有合约合格却零行情** (确认账户无所查
+            # 市场订阅) 才负缓存; 单个无效代码 (qualify 全失败)、请求异常/
+            # 超时或提前 break 都不写, 否则一次网络抖动会误伤后续 5 分钟全部
+            # IBKR 请求。
             _no_data_until = time.time() + _IBKR_NO_DATA_TTL
         return quotes, None
 
@@ -791,6 +799,8 @@ def _ibkr_chunk_quotes(
     try:
         tickers = ib.reqTickers(*[c for c, _ in good])
     except Exception:
+        if stats is not None:
+            stats["failed"] = 1
         return {}
     by_id = {id(c): y for c, y in good}
     out: dict[str, Quote] = {}

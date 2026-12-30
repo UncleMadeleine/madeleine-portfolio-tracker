@@ -11,6 +11,8 @@ import numpy as np
 import pandas as pd
 from pandas.tseries.frequencies import to_offset
 
+from .util import normalize_dates
+
 OHLC_COLUMNS = ("date", "open", "high", "low", "close", "volume")
 DEFAULT_MA: tuple[int, ...] = (5, 20, 60)
 
@@ -78,7 +80,7 @@ def clean_ohlc(df: pd.DataFrame, *, allow_nonpositive: bool = False) -> pd.DataF
     if df is None or df.empty:
         return empty
     out = df.copy()
-    out["date"] = pd.to_datetime(out["date"], errors="coerce")
+    out["date"] = normalize_dates(out["date"])
     for c in ("open", "high", "low", "close"):
         if c not in out.columns:
             out[c] = np.nan

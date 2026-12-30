@@ -251,18 +251,23 @@ def _fill_fundamentals(out: dict[str, dict], missing: list[str]) -> None:
             # 某个源请求失败时才保留「未确认」, 下轮继续重试该源。
             bv_checked = not (s in unconfirmed and vals.get("book_value") is None)
             mc_checked = not (s in unconfirmed and vals.get("market_cap") is None)
-            cache_mod.set_fundamental_cached(
-                s,
-                vals.get("book_value"),
-                market_cap=vals.get("market_cap"),
-                # 显式标记后, 刷新才能清掉旧值, 另一个指标也不会被半行缓存挡住。
-                book_value_checked=bv_checked,
-                market_cap_checked=mc_checked,
-            )
-            out[s] = (
-                cache_mod.get_fundamental_cached(s, ttl=_METRICS_TTL)
-                or _empty_metrics()
-            )
+            if bv_checked or mc_checked:
+                cache_mod.set_fundamental_cached(
+                    s,
+                    vals.get("book_value"),
+                    market_cap=vals.get("market_cap"),
+                    # 显式标记后, 刷新才能清掉旧值, 另一个指标也不会被半行缓存挡住。
+                    book_value_checked=bv_checked,
+                    market_cap_checked=mc_checked,
+                )
+                out[s] = (
+                    cache_mod.get_fundamental_cached(s, ttl=_METRICS_TTL)
+                    or _empty_metrics()
+                )
+            else:
+                # 两个指标都未确认: 不落一行「双空且 checked=0」——那会被旧库
+                # 兼容逻辑误判成已确认负缓存, 6h 内不再重试。
+                out[s] = _empty_metrics()
         else:
             # 未拿到结果 ≠ 确认无数据: 不落负缓存, 只给本次调用返回空指标
             out[s] = _empty_metrics()

@@ -661,12 +661,16 @@ def _load_watchlist_file(p: Path) -> dict:
                     raw_lists = merged[key].get("lists")
                     merged[key]["lists"] = parse_lists(raw_lists) if raw_lists else []
                 else:
-                    # 同名代码在多个列表中各有一份阈值/备注: 保留先出现的,
-                    # 缺失字段 (如只在旧列表设过 upper) 从后出现的补齐
+                    # 同名代码在多个列表中各有一份阈值/备注: 保留先出现的非空值,
+                    # 缺失字段 (旧值为 None/"" 或键不存在) 从后出现的补齐
                     for k, v in e.items():
-                        if k == "symbol" or k == "lists":
+                        if k in ("symbol", "lists"):
                             continue
-                        merged[key].setdefault(k, v)
+                        if v is not None and v != "" and (
+                            k not in merged[key]
+                            or merged[key][k] in (None, "")
+                        ):
+                            merged[key][k] = v
                 if name not in merged[key]["lists"]:
                     merged[key]["lists"].append(name)
         entries = []

@@ -582,11 +582,12 @@ def _gc_entry(keys: list, *, dry_run: bool, **extra) -> dict:
     return item
 
 
-def _skipped_gc_result(reason: str | None) -> dict:
+def _skipped_gc_result(reason: str | None, *, dry_run: bool = False) -> dict:
     return {
         "skipped": True,
         "reason": reason,
         "scope_size": 0,
+        "dry_run": bool(dry_run),
         "deleted": 0,
         "would_delete": 0,
         "tables": {},
@@ -631,7 +632,7 @@ def prune_orphans(*, dry_run: bool = False) -> dict:
     """
     scope, reason = _cache_scope()
     if scope is None:
-        return _skipped_gc_result(reason)
+        return _skipped_gc_result(reason, dry_run=dry_run)
 
     def _keep(sym: str) -> bool:
         try:
@@ -969,7 +970,7 @@ def gc_invalid(*, dry_run: bool = False) -> dict:
     """
     scope, reason = _cache_scope()
     if scope is None:
-        return _skipped_gc_result(reason)
+        return _skipped_gc_result(reason, dry_run=dry_run)
 
     from . import source_order as source_order_mod
     from . import storage

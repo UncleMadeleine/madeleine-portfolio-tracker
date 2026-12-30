@@ -547,11 +547,11 @@ def prune_health_events(before: float, max_rows: int = 20000) -> int:
             ).rowcount
             n += con.execute(
                 """
-                DELETE FROM health_events WHERE id <= (
-                    SELECT MAX(id) - ? FROM health_events
+                DELETE FROM health_events WHERE id NOT IN (
+                    SELECT id FROM health_events ORDER BY id DESC LIMIT ?
                 )
                 """,
-                (int(max_rows),),
+                (max(0, int(max_rows)),),
             ).rowcount
             con.commit()
             return n

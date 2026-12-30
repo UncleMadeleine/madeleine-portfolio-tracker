@@ -75,6 +75,8 @@ def get_quote(
                     use_longport=bool(settings.get("use_longport")),
                     crypto_source=crypto_source,
                     refresh=refresh,
+                    # 单代码入口有显式源顺序时同样不能被其它源的缓存短路
+                    source_strict=True,
                 )
                 quote = quotes.get(p.yahoo)
                 if quote is None:
@@ -211,8 +213,10 @@ def _slice_index_months(df: pd.DataFrame, months: int) -> pd.DataFrame:
     """按「近 N 个月」(N*31 天, 与 get_history 口径一致) 本地切片."""
     from datetime import date, timedelta
 
+    from .util import normalize_dates
+
     cutoff = pd.Timestamp(date.today() - timedelta(days=int(months) * 31))
-    dates = pd.to_datetime(df["date"])
+    dates = normalize_dates(df["date"])
     out = df.loc[dates >= cutoff]
     return out.sort_values("date").reset_index(drop=True)
 

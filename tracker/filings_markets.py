@@ -787,19 +787,24 @@ def _us_rows_from_submissions(cik: str, data: dict) -> list[dict]:
     recent = ((data or {}).get("filings") or {}).get("recent") or {}
     forms = recent.get("form") or []
     base = f"{_SEC_ARCHIVES_BASE}/{int(cik)}/"
+
+    def _at(values, i: int):
+        # SEC 各列长度偶有不等 (截断/脏响应): 逐列安全取值, 不能按 form 长度索引
+        return values[i] if isinstance(values, list) and i < len(values) else ""
+
     rows: list[dict] = []
     for i, form in enumerate(forms):
-        acc = str((recent.get("accessionNumber") or [""] * len(forms))[i] or "")
-        doc = str((recent.get("primaryDocument") or [""] * len(forms))[i] or "")
+        acc = str(_at(recent.get("accessionNumber"), i) or "")
+        doc = str(_at(recent.get("primaryDocument"), i) or "")
         url = f"{base}{acc.replace('-', '')}/{doc}" if acc and doc else ""
         rows.append(
             {
                 "report_type": form,
-                "filing_date": (recent.get("filingDate") or [""] * len(forms))[i],
-                "report_date": (recent.get("reportDate") or [""] * len(forms))[i],
-                "primary_doc_description": (
-                    recent.get("primaryDocDescription") or [""] * len(forms)
-                )[i],
+                "filing_date": _at(recent.get("filingDate"), i),
+                "report_date": _at(recent.get("reportDate"), i),
+                "primary_doc_description": _at(
+                    recent.get("primaryDocDescription"), i
+                ),
                 "report_url": url,
             }
         )

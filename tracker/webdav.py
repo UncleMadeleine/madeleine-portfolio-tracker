@@ -60,6 +60,8 @@ _last_pull: dict[tuple[str, str, str], float] = {}
 # 否则一次 WebDAV 超时会拖慢整轮 warm (多个 load 叠加) 并刷屏告警。
 _pull_fail_until: dict[tuple[str, str, str], float] = {}
 _pull_fail_count: dict[tuple[str, str, str], int] = {}
+#: 退避期内 strict=true 需要继续抛出的错误 (类型, 消息); 不能静默跳过
+_pull_fail_error: dict[tuple[str, str, str], tuple[type[WebDAVError], str]] = {}
 PULL_FAIL_BACKOFF_BASE = 60.0
 PULL_FAIL_BACKOFF_MAX = 1800.0
 _sync_lock = threading.RLock()
@@ -71,6 +73,7 @@ def reset_cache() -> None:
         _last_pull.clear()
         _pull_fail_until.clear()
         _pull_fail_count.clear()
+        _pull_fail_error.clear()
     _reset_client_cache()
 
 
@@ -196,7 +199,9 @@ def pull(
 
     with _sync_lock:
         state = _load_state(cfg)
-        st = state["files"].get(name, {})
+        # setdefault: 首次拉取即 404/304 时 st 必须挂回 state.files, 否则
+        # checked_at/remote_missing 等状态写不进 webdav_state.json。
+        st = state["files"].setdefault(name, {})
         etag = st.get("etag")
         url = _remote_url(cfg, name)
         headers = {}
@@ -584,14 +589,19 @@ def pull_if_enabled(
         # 读到空组合, 下一次保存可能把空数据推回远端。缺文件必须立即尝试恢复。
         if not force and not local_missing:
             if now < fail_until:
+                err = _pull_fail_error.get(key)
+                if cfg.get("strict") and err is not None:
+                    exc_cls, msg = err
+                    raise exc_cls(msg)
                 return None
             if last is not None and now - last < ttl:
                 return None
         _last_pull[key] = now
-    result = pull(name, local_path, force=force, cfg=cfg)
-    failed = bool(result and result.get("action") in ("offline", "error"))
-    with _sync_lock:
-        if failed:
+
+    def _record_pull_failure(
+        err_cls: type[WebDAVError], message: str
+    ) -> None:
+        with _sync_lock:
             count = _pull_fail_count.get(key, 0) + 1
             _pull_fail_count[key] = count
             delay = min(
@@ -599,9 +609,28 @@ def pull_if_enabled(
                 PULL_FAIL_BACKOFF_BASE * (2 ** (count - 1)),
             )
             _pull_fail_until[key] = time.monotonic() + max(float(ttl), delay)
+            _pull_fail_error[key] = (err_cls, message)
+
+    try:
+        result = pull(name, local_path, force=force, cfg=cfg)
+    except WebDAVError as e:
+        # strict=true 时 pull 直接抛错; 同样记录退避, 避免每个 poll 都重新
+        # 阻塞等满超时 (退避期内仍按 strict 语义抛出同一错误)。
+        _record_pull_failure(type(e), str(e))
+        raise
+    failed = bool(result and result.get("action") in ("offline", "error"))
+    with _sync_lock:
+        if failed:
+            err_cls = (
+                WebDAVUnavailable
+                if result.get("action") == "offline"
+                else WebDAVError
+            )
+            _record_pull_failure(err_cls, str(result.get("error") or "WebDAV 同步失败"))
         else:
             _pull_fail_count.pop(key, None)
             _pull_fail_until.pop(key, None)
+            _pull_fail_error.pop(key, None)
     return result
 
 

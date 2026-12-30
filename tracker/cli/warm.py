@@ -129,7 +129,7 @@ def _run_cycle(fn, kwargs: dict, timeout: float, at: str):
     timed_out = threading.Event()
 
     def _watchdog() -> None:
-        if done.wait(timeout):
+        if done.wait(timeout) or done.is_set():
             return
         timed_out.set()
         print(
@@ -137,6 +137,8 @@ def _run_cycle(fn, kwargs: dict, timeout: float, at: str):
             flush=True,
         )
         sys.stderr.flush()
+        if done.is_set():  # 打印期间主线程刚好完成: 不再误杀成功的一轮
+            return
         os._exit(1)
 
     threading.Thread(target=_watchdog, name="warm-watchdog", daemon=True).start()

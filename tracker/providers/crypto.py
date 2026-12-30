@@ -244,10 +244,11 @@ def _binance_spot_raw(pair: str) -> dict:
             except (TypeError, ValueError):
                 last = float("nan")
             if math.isfinite(last) and last > 0:
+                ts = time.time()
                 with _spot_lock:
-                    _spot_cache[pair] = (now, d)
+                    _spot_cache[pair] = (ts, d)
                     prune_ttl_cache(
-                        _spot_cache, _spot_ttl, now=now, maxsize=2048
+                        _spot_cache, _spot_ttl, now=ts, maxsize=2048
                     )
             return d
         gate.acquire()
@@ -259,6 +260,7 @@ def _binance_spot_raw(pair: str) -> dict:
                     _spot_inflight.pop(pair, None)
             gate.release()
     # 未获 gate: 拉取方已完成, 重读缓存; 仍未命中 (失败/坏响应) 则自发请求
+    now = time.time()
     hit = _spot_cache.get(pair)
     if hit and now - hit[0] < _spot_ttl:
         return hit[1]

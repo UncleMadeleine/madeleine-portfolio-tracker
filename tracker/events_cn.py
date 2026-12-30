@@ -9,6 +9,20 @@ from .symbols import parse
 from .util import parse_date_loose
 
 
+def _cell_text(v) -> str:
+    """pandas/akshare 单元格 → 展示文本; NaN/NaT/pd.NA/None 一律返回空串."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v.strip()
+    try:
+        if v != v:  # float nan / NaT
+            return ""
+    except Exception:  # noqa: BLE001 - pd.NA 等布尔歧义值按缺失处理
+        return ""
+    return str(v).strip()
+
+
 def _cn_code_to_yahoo(code: str) -> str | None:
     """东财 6 位代码 → 内部规范代码 (600519→600519.SS / 000001→.SZ / 830799→.BJ)."""
     c = str(code or "").strip()
@@ -103,7 +117,7 @@ def _cn_normalize_disclosure(df, period: str) -> list[dict]:
             "period": period,
         }
         if name_col:
-            nm = str(r.get(name_col) or "").strip()
+            nm = _cell_text(r.get(name_col))
             if nm:
                 ev["name"] = nm
         rows.append(ev)
@@ -136,10 +150,10 @@ def _cn_normalize_fhps(df) -> list[dict]:
                 note_bits.append(f"{label} {v}")
         note = "·".join(note_bits) or None
         if progress_col:
-            prog = str(r.get(progress_col) or "").strip()
+            prog = _cell_text(r.get(progress_col))
             if prog:
                 note = f"{note} [{prog}]" if note else prog
-        nm = str(r.get(name_col) or "").strip() if name_col else ""
+        nm = _cell_text(r.get(name_col)) if name_col else ""
         for _label, col, typ in (
             ("股权登记日", "股权登记日", "record_date"),
             ("除权除息日", "除权除息日", "ex_dividend"),

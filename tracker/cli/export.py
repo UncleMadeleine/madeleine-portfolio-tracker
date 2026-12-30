@@ -92,50 +92,50 @@ def _export_md(base: str, view: pd.DataFrame, summary: dict, issues: list[str]) 
 
     if view.empty:
         lines.append("无可用持仓数据。")
-        return "\n".join(lines)
-
-    lines.append("## 持仓明细")
-    lines.append("")
-    cols = [c for c, _ in _MD_COLS if c in view.columns]
-    header = "| " + " | ".join(label for c, label in _MD_COLS if c in cols) + " |"
-    sep = "|" + "|".join(["---"] * len(cols)) + "|"
-    lines.append(header)
-    lines.append(sep)
-    for _, r in view.iterrows():
-        cells = []
-        for c in cols:
-            v = r.get(c)
-            # pnl_pct 是小数比值 (0.1111 = +11.11%), 按百分数显示, 与汇总行
-            # total_pnl_pct:+.2% 及 UI 的 format="percent" 口径一致;
-            # change_pct 本身即百分数 (2.56), 走普通格式化, 不可混用
-            if c == "pnl_pct" and isinstance(v, (int, float)) and not pd.isna(v):
-                cells.append(f"{v:+.2%}")
-            else:
-                cells.append(_fmt_cell(v))
-        lines.append("| " + " | ".join(cells) + " |")
-    lines.append("")
-
-    # 市场分布
-    by_market = m.get("by_market")
-    if by_market is not None and hasattr(by_market, "items") and len(by_market):
-        lines.append("## 市场分布")
         lines.append("")
-        total = m.get("total_value") or 0
-        for k, v in by_market.items():
-            pct = v / total if total else 0
-            lines.append(f"- {k}: {v:,.2f} ({pct:.1%})")
+    else:
+        lines.append("## 持仓明细")
+        lines.append("")
+        cols = [c for c, _ in _MD_COLS if c in view.columns]
+        header = "| " + " | ".join(label for c, label in _MD_COLS if c in cols) + " |"
+        sep = "|" + "|".join(["---"] * len(cols)) + "|"
+        lines.append(header)
+        lines.append(sep)
+        for _, r in view.iterrows():
+            cells = []
+            for c in cols:
+                v = r.get(c)
+                # pnl_pct 是小数比值 (0.1111 = +11.11%), 按百分数显示, 与汇总行
+                # total_pnl_pct:+.2% 及 UI 的 format="percent" 口径一致;
+                # change_pct 本身即百分数 (2.56), 走普通格式化, 不可混用
+                if c == "pnl_pct" and isinstance(v, (int, float)) and not pd.isna(v):
+                    cells.append(f"{v:+.2%}")
+                else:
+                    cells.append(_fmt_cell(v))
+            lines.append("| " + " | ".join(cells) + " |")
         lines.append("")
 
-    # 币种分布
-    by_currency = m.get("by_currency")
-    if by_currency is not None and hasattr(by_currency, "items") and len(by_currency):
-        lines.append("## 币种分布")
-        lines.append("")
-        total = m.get("total_value") or 0
-        for k, v in by_currency.items():
-            pct = v / total if total else 0
-            lines.append(f"- {k}: {v:,.2f} ({pct:.1%})")
-        lines.append("")
+        # 市场分布
+        by_market = m.get("by_market")
+        if by_market is not None and hasattr(by_market, "items") and len(by_market):
+            lines.append("## 市场分布")
+            lines.append("")
+            total = m.get("total_value") or 0
+            for k, v in by_market.items():
+                pct = v / total if total else 0
+                lines.append(f"- {k}: {v:,.2f} ({pct:.1%})")
+            lines.append("")
+
+        # 币种分布
+        by_currency = m.get("by_currency")
+        if by_currency is not None and hasattr(by_currency, "items") and len(by_currency):
+            lines.append("## 币种分布")
+            lines.append("")
+            total = m.get("total_value") or 0
+            for k, v in by_currency.items():
+                pct = v / total if total else 0
+                lines.append(f"- {k}: {v:,.2f} ({pct:.1%})")
+            lines.append("")
 
     if issues:
         lines.append("## 数据问题")

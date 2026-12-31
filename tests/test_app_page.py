@@ -925,6 +925,8 @@ def test_theme_wide_datagrid_uses_outer_scroll():
     assert "onColumnMoved" in js
     assert "pointerdown" in js
     assert "memoizedProps" in js
+    assert "pendingProps" in js
+    assert "alternate" in js
     # fiber 补丁在部分 Android Edge 上不够: 触摸在表格内任意位置按下后,
     # 捕获阶段截住 pointermove (不 preventDefault, 原生外层滚动仍工作),
     # 防止 Glide 记录拖拽目标列或 pointercancel 残留状态继续改列顺序;

@@ -71,12 +71,14 @@ export default function (component) {
     if (df.style.maxWidth !== 'none') { df.style.maxWidth = 'none'; }
   }
 
-  // Streamlit 1.67 的 dataframe 默认允许拖动表头改列序 (useColumnReordering)。
-  // 手机上横向滑表格时手指常先落在表头, Glide 把这段手势当成列拖拽,
-  // 松手后列顺序被改掉 (表现为「表头顺序漂移」)。从 canvas 的 React fiber
-  // 拿到传给 Glide 的 onColumnMoved 并置空: 保留点击/排序菜单/列宽调整,
-  // 只关闭整列拖拽重排。props 会在 React 重渲染时重建, 所以既在 apply 时
-  // 打补丁, 也在 pointerdown 捕获阶段先打补丁, 赶在 Glide 的 window 监听前。
+  // 直接从源头关闭列重排: Streamlit 1.67 的 dataframe 默认把
+  // onColumnMoved 传给 Glide (useColumnReordering)。Glide 只有在
+  // onColumnMoved 存在时才会进入列拖拽 (oe=w!==void 0), 拿到置空后
+  // 拖动表头也不会开始重排, 保留点击/排序菜单/列宽调整。
+  // React 同时维护 current / alternate 两棵 fiber 树, 只改一棵在部分
+  // 设备上重渲染后会拿回旧回调; 这里两棵树、memoizedProps / pendingProps
+  // 都清掉。apply 时与 pointerdown 捕获阶段都会打补丁, 赶在 Glide 的
+  // window 监听前。
   function disableColumnReorder(df) {
     var canvas = df.querySelector('[data-testid="data-grid-canvas"]');
     if (!canvas) { return; }
@@ -89,8 +91,13 @@ export default function (component) {
       }
     }
     if (!fiberKey) { return; }
-    var fiber = canvas[fiberKey];
-    for (var guard = 0; fiber && guard < 40; guard++, fiber = fiber.return) {
+    var seen = typeof WeakSet === 'function' ? new WeakSet() : null;
+    function patchProps(fiber) {
+      if (!fiber) { return; }
+      if (seen) {
+        if (seen.has(fiber)) { return; }
+        seen.add(fiber);
+      }
       var propsKeys = ['memoizedProps', 'pendingProps'];
       for (var j = 0; j < propsKeys.length; j++) {
         var props = fiber[propsKeys[j]];
@@ -99,6 +106,16 @@ export default function (component) {
         }
       }
     }
+    function patchChain(start) {
+      var node = start;
+      for (var guard = 0; node && guard < 60; guard++, node = node.return) {
+        patchProps(node);
+        patchProps(node.alternate);
+      }
+    }
+    var root = canvas[fiberKey];
+    patchChain(root);
+    if (root.alternate) { patchChain(root.alternate); }
   }
 
   function observeParent(parent) {
